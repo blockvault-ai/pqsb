@@ -55,7 +55,13 @@ SPEND="$("$TOOL" spend "$IKM" "$LEVEL" "$FUND" "$VOUT" "$FUND_SATS" "$DEST_SPK" 
 TX="$(awk '/^tx /{print $2}' <<<"$SPEND")"
 TXID="$(awk '/^txid /{print $2}' <<<"$SPEND")"
 TRIES="$(awk '/^tries /{print $2}' <<<"$SPEND")"
+WEIGHT="$(awk '/^weight /{print $2}' <<<"$SPEND")"
 echo "level $LEVEL: vault $ADDR, $TRIES tries, $(( $(date +%s) - START )) s"
+
+# Our weight must be the weight Bitcoin Core computes for the same bytes.
+CORE_WEIGHT="$("${CLI[@]}" decoderawtransaction "$TX" | json 'd["weight"]')"
+[[ "$CORE_WEIGHT" == "$WEIGHT" ]] || { echo "FAIL: weight $WEIGHT, Bitcoin Core says $CORE_WEIGHT"; exit 1; }
+echo "weight $WEIGHT: matches Bitcoin Core"
 
 # Negative: payment lowered by 1 sat (little-endian amount patched in the raw tx).
 GOOD_AMOUNT="$(python3 -c "print(($PAY_SATS).to_bytes(8,'little').hex())")"

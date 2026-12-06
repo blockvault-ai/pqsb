@@ -119,6 +119,24 @@ static int is_nonce_output(const pqsb_txout *o) {
            o->script[1] == PQSB_NONCE_LEN;
 }
 
+int pqsb_tx_ends_with_nonce(const pqsb_tx *tx) {
+    return tx->n_out >= 1 && tx->n_out <= PQSB_MAX_OUTS && is_nonce_output(&tx->out[tx->n_out - 1]);
+}
+
+int pqsb_nonce_derive(const uint8_t key[PQSB_NONCE_KEY_LEN], uint64_t counter,
+                      uint8_t nonce[PQSB_NONCE_LEN]) {
+    uint8_t msg[PQSB_NONCE_KEY_LEN + 8];
+    unsigned i;
+    int rc;
+    memcpy(msg, key, PQSB_NONCE_KEY_LEN);
+    for (i = 0; i < 8; i++) {
+        msg[PQSB_NONCE_KEY_LEN + i] = (uint8_t)(counter >> (8 * (7 - i)));
+    }
+    rc = pqsb_sha256(msg, sizeof msg, nonce);
+    pqsb_zeroize(msg, sizeof msg);
+    return rc;
+}
+
 int pqsb_plan_init(pqsb_digest_plan *plan, const pqsb_tx *tx, const pqsb_script *s) {
     uint8_t raw[OUTPUTS_MAX];
     uint8_t pre[PREIMAGE_MAX];
@@ -130,7 +148,7 @@ int pqsb_plan_init(pqsb_digest_plan *plan, const pqsb_tx *tx, const pqsb_script 
     for (k = 0; k <= PQSB_H; k++) {
         mbedtls_sha256_init(&plan->context[k]);
     }
-    if (tx->n_out == 0 || tx->n_out > PQSB_MAX_OUTS || !is_nonce_output(&tx->out[tx->n_out - 1])) {
+    if (!pqsb_tx_ends_with_nonce(tx)) {
         return PQSB_ERR_PARAM;
     }
 
@@ -242,6 +260,21 @@ int pqsb_tx_serialize(const pqsb_tx *tx, const pqsb_item *witness, size_t n_wit,
         return PQSB_ERR_INTERNAL;
     }
     *len = b.len;
+    return PQSB_OK;
+}
+
+int pqsb_tx_weight(const pqsb_tx *tx, const pqsb_item *witness, size_t n_wit, uint32_t *weight) {
+    pqsb_buf base;
+    pqsb_buf total;
+    if (witness == NULL || n_wit == 0) {
+        return PQSB_ERR_PARAM;
+    }
+    pqsb_buf_init_count(&base);
+    pqsb_buf_init_count(&total);
+    if (write_body(&base, tx, NULL, 0) != PQSB_OK || write_body(&total, tx, witness, n_wit) != PQSB_OK) {
+        return PQSB_ERR_INTERNAL;
+    }
+    *weight = (uint32_t)(3 * base.len + total.len);
     return PQSB_OK;
 }
 

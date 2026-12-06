@@ -124,7 +124,7 @@ static int selftest_constants(void) {
     return ok;
 }
 
-int pqsb_selftest(void) {
+int pqsb_core_selftest(void) {
     if (!selftest_hashes() || !selftest_constants() || !pqsb_keys_selftest()) {
         return PQSB_ERR_SELFTEST;
     }

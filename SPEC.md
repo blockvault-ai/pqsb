@@ -38,23 +38,49 @@ The app knows nothing about scripts, pins, nonces or digests. It runs one dedica
 | Request | App sends | Worker returns |
 |---|---|---|
 | `selftest` | – | `{ ok, gpu: { available, kat, rate } }` |
-| `createVault` | `vaultKey` (32 B, §3.1), `level` | `{ address, scriptPubKey, witnessScriptHash }` |
-| `estimateSpend` | `level`, `outputs[]` | `{ vsize, weight }` (exact, from the serialization) |
-| `spendVault` | `vaultKey`, `level`, `utxo {txid, vout, value}`, `outputs[] {scriptPubKey, value}`, `locktime?` | progress events, then `{ txHex, txid, vsize, tries }` |
+| `createVault` | `vaultKey` (32 B, §3.1), `level`, `network` | `{ address, scriptPubKey }` |
+| `estimateSpend` | `level`, `outputs[]` | `{ weight, vsize }`: the largest the spend can be |
+| `spendVault` | `vaultKey`, `level`, `network`, `utxo {txid, vout, value}`, `fundingTxHex`, `outputs[] {scriptPubKey, value}`, `maxFee` | progress events, then `{ txHex, txid, weight, vsize, tries }` |
 | `cancel` | – | `{ cancelled }` |
-| `verifySpend` | `txHex`, `utxo {value, scriptPubKey}`, `witnessScript?` | `{ ok, reason? }` |
 
 Rules:
 
 - **Only secret crossing the boundary:** `vaultKey`, the 32-byte private key at `m/9393'/coin'/v'` (§3.1). The mnemonic never leaves the app. The app zeroizes its copy after `postMessage` with a transferable `ArrayBuffer`.
 - **Levels 64 and 72 are refused unless the request names a test network.** The worker checks it, not only the UI.
-- **Fee sanity:** the worker refuses a spend whose outputs exceed the UTXO value, or whose fee is above a hard cap, before any search starts. A signature spent on a wrong fee cannot be redone.
+- **Fee sanity:** a signature spent on a wrong fee cannot be redone, so the core refuses the request before any secret is derived unless all of this holds (§0.3):
+  - the outputs are below the UTXO value, and the fee is at most the caller's `maxFee`;
+  - the fee is between 1 and 2,000 sat/vB on the largest possible size. Below 1 the spend may not relay; above 2,000 a change output is probably missing.
+- **Funding check (TS layer of the worker, pending):** `fundingTxHex` must hash to `utxo.txid`, and its output `vout` must carry exactly `utxo.value` and the vault's scriptPubKey. BIP143 signs the input value: a wrong value yields a spend every node rejects, after the openings have been shown.
+- **A zero `vaultKey` is refused.** It is a wiped buffer, and it would create a vault anyone can derive.
 - **The witness script stays inside the worker** until the spend is returned: `createVault` returns only the address, the scriptPubKey and the script hash (§9.3).
 - **Inside the worker:** the 79 scalars, the ordinary key and the GPU buffers are derived and live only in the WASM heap and the GPU. They are wiped on completion, cancel, error and `terminate()`.
 - **Outputs are final.** The app chooses payment, change and fee; the worker appends only the nonce output (§5.3) and never changes values.
 - **Never re-sign.** The worker is stateless; the app persists `{txHex, txid}` before broadcast (§9). A second `spendVault` for a vault with a persisted spend is refused by the app layer.
 - **Progress events** carry only `{ tries, ratePerSec, elapsedMs, backend: 'webgpu' | 'wasm' }`. No secret and no nonce.
 - **Transport:** `postMessage` with structured, versioned messages `{ v: 1, id, type, payload }`. Errors are `{ v: 1, id, error: { code, message } }`.
+
+## 0.3 C API (`include/pqsb.h`)
+
+The WASM module (`build/wasm/pqsb.mjs` + `pqsb.wasm`) exports exactly these calls. It holds one spend session; one WASM instance per worker.
+
+| Call | Does |
+|---|---|
+| `pqsb_selftest()` | KATs of every primitive, constants against libsecp256k1, random source. Cached; everything else fails until it passes. |
+| `pqsb_vault_script_pubkey(key, level, network, spk)` | The vault's P2WSH scriptPubKey. Nothing else leaves. |
+| `pqsb_estimate_spend(level, outputs, len, weight)` | Largest weight for these outputs (ordinary signature of 72 bytes, every depth one byte). Level 88 with one P2WPKH payment gives the paper's 4,411 WU. |
+| `pqsb_spend_begin(key, level, network, prev_txid, prev_vout, prev_value, outputs, len, max_fee)` | Validates, then derives the keys and draws the nonce key. |
+| `pqsb_spend_search(count)` | Next `count` nonces on the CPU: 1 found, 0 not yet, < 0 error. |
+| `pqsb_spend_check(counter)` | One GPU candidate, recomputed from scratch. Same results. |
+| `pqsb_spend_tries()` | Nonces evaluated by the core in this session. |
+| `pqsb_spend_result(tx, cap, len, txid, weight)` | The signed transaction, its txid (display order) and exact weight. |
+| `pqsb_spend_end()` | Wipes the session. |
+
+- **Outputs** are passed in Bitcoin serialization (8-byte LE value, 1-byte length, script), 1 to 3 of them. The core appends the nonce output.
+- **Refused outputs** (`PQSB_ERR_OUTPUT`): anything but P2PKH, P2SH, P2WPKH, P2WSH or P2TR; a value below the dust limit of its type; an `OP_RETURN`; the vault's own script (§5.1).
+- **Refused levels** (`PQSB_ERR_LEVEL`): 64 and 72 on mainnet, and any unknown level or network.
+- **State** (`PQSB_ERR_STATE`): one session at a time. After a hit, `search` and `check` are closed: the first accepted spend is the one released (§6.2 step 6).
+- **On a hit** the scalars, the search tables and the nonce key are wiped at once; only the finished spend remains until `pqsb_spend_end()`. Any error wipes the whole session.
+- **Randomness** is `getentropy()`, which is `crypto.getRandomValues` in the WASM build. It feeds the nonce key and the blinding of the libsecp256k1 context.
 
 ## 1. Scope
 
@@ -110,7 +136,7 @@ Everything is derived deterministically from the wallet mnemonic, so vaults can 
 - `expand(label, len) = HKDF-Expand(prk, info = label, len)`, where labels are ASCII.
 - **Rejection sampling, never modular reduction.** `draw(label, bound)` returns the first `x = int_be(expand(label + "/" + k, 32))` for `k = 0, 1, 2, …` that satisfies the bound, with the top bits masked to the bound's bit length first. Every derived value is uniform and no bignum division is needed.
 - The app derives `ikm` with its existing BIP32 code and passes only those 32 bytes to the worker (§0.2).
-- **Seed entropy bounds the at-rest security.** The paper's secrets are fresh with min-entropy close to 256 bits; ours come from the mnemonic. A 12-word seed caps everything at 128 bits classically, so vaults should use a 24-word seed (§9.3).
+- **Seed entropy bounds the at-rest security.** The paper's secrets are fresh with min-entropy close to 256 bits; ours come from the mnemonic. With a 12-word seed the at-rest bound is 128 bits classically instead of the paper's ~150. **12-word seeds are accepted** (decision 2026-12-06): 128 bits is far above every in-flight level (§9.3).
 
 ### 3.2 Ordinary key
 
@@ -258,15 +284,12 @@ witnessScript
 | `locktime` | `nLockTime ∈ [500,000,000, 500,000,000 + 2^29)`, then `nSequence = 0x80000000 \| k` | no (paper Remark 3, "unverified") | parsing / vector tests only |
 
 - **What the proof assumes:** a fresh uniform 256-bit nonce per try, and "the failed rounds release nothing, and their nonces stay hidden" (paper §3.4).
-- **How ρ is generated (decision pending, §11):**
-
-| Option | ρ for try `c` | In the proof | GPU cost per try |
-|---|---|---|---|
-| A (target) | `SHA256(k ‖ c)` with a random 32-byte `k` per search, wiped at the end | yes: the released ρ reveals no failed nonce | 9 compressions |
-| B (bench kernel today) | `base ⊕ c`, random 32-byte `base` per search | no: the released ρ reveals every failed nonce | 8 compressions |
-
-  - Effect of B: each failed nonce tells an attacker that no secret scalar lies in two windows of relative size 2^−31 around a known value. Over a whole level-80 search this is about 2.5 bits about the position of each unopened scalar, out of about 247. We know no attack from it, but it is outside the proof.
-  - `k` and `base` come from the platform CSPRNG, are never stored, and are never reused. A search that stops resumes with a new one: the search has no memory.
+- **How ρ is generated (decision 2026-12-06):** `ρ_c = SHA256(k ‖ c)`, where `k` is a random 32-byte nonce key per search and `c` is the try counter as 8 bytes big-endian.
+  - The message is 40 bytes, so it is one SHA-256 compression: one more per try than a plain counter, about one in ten.
+  - The released ρ reveals neither `k`, nor `c`, nor the nonce of any failed try.
+  - The nonces are pseudorandom, not truly uniform as the paper assumes. The gap is the standard assumption that SHA-256 with a secret 256-bit prefix and a fixed-length input is a PRF.
+  - `k` comes from the system CSPRNG, is never stored, never leaves the WASM heap and the GPU, and is wiped on a hit, on cancel and on error. A search that stops restarts with a new `k`: the search has no memory.
+  - Rejected alternative: `base ⊕ c`. The released ρ would reveal every failed nonce, about 2.5 bits about the position of each unopened scalar over a level-80 search. We know no attack from it, but it is outside the proof. The bench kernel still uses it and must not be reused for production (§11).
 - The nonce output is last, so `hashOutputs` has a fixed midstate and only its tail changes per try.
 
 ## 6. Signing (search)
@@ -320,7 +343,9 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 4. **Persist, then broadcast:** persist `{signedTxHex, txid}` first, then broadcast.
 
 - **All of this is offline.** A signed spend shows the openings, so the first node that sees it counts as the broadcast. Never send it to a third-party node for a "test" before it is persisted.
-- **Bitcoin Core is the reference, at test time.** `tools/regtest.sh` funds a vault on regtest, spends it with our code, and requires `testmempoolaccept` (policy), a mined block (consensus), the same txid, and a rejection of the −1 sat variant. It must pass before any release.
+- **Where it runs:** steps 1–3 are `pqsb_release_check` (`release.c`), called on every hit before the core reports it. A failure wipes the session and returns `PQSB_ERR_VERIFY`; nothing is released.
+- **Bitcoin Core is the reference, at test time.** `tools/regtest.sh` funds a vault on regtest, spends it through the public API, and requires `testmempoolaccept` (policy), a mined block (consensus), the same txid and weight, and a rejection of the −1 sat variant. It must pass before any release.
+- **Second independent stack, at test time.** `tests/wasm_api.test.mjs` drives the WASM exports and re-verifies the spend with `bitcoinjs-lib` (parsing, txid, weight, the ten BIP143 digests) and `tiny-secp256k1` (all 37 ECDSA checks).
 
 ## 7. GPU filter interface (job contract)
 
@@ -328,7 +353,7 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 
 | Step | Where | Rate per nonce |
 |---|---|---|
-| `hashOutputs` with nonce, then `z_0`, `z_1` (≈ 9 SHA-256 compressions from midstates) | GPU | every nonce |
+| nonce `ρ_c` (1 compression), `hashOutputs` with it, then `z_0`, `z_1` (≈ 9 compressions from midstates) | GPU | every nonce |
 | `d_1 = 2(z_1 − z_0) mod q`, distance test against 158 signed scalars at D₁ | GPU | every nonce |
 | positions 2..9, distinctness, pool, arrangements, keys | C (WASM) | ≈ 79·2^−31 ≈ 2^−24.7 of nonces |
 | witness, interpreter, persist | C (WASM) | once |
@@ -336,7 +361,7 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 ### 7.2 Job buffers (written by the C core, read by WGSL)
 
 - SHA-256 midstates and tail blocks for `hashOutputs`, `z_0` and `z_1`, with the byte offset of the nonce.
-- `nonceBase` (32 bytes) and the counter range for this dispatch.
+- The nonce key `k` (32 bytes, **secret until the search ends**) and the counter range for this dispatch.
 - Sorted signed scalars `±s_j` (**secret**) and the D₁ window `[lo, hi]`.
 - `q` as 8 × u32 limbs.
 - Output: an append buffer of candidate counters, capped per dispatch.
@@ -347,7 +372,7 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 - **Secrets stay in memory only:** WASM heap and GPU buffers. Never write them to disk, logs, IndexedDB, `postMessage` to the main thread, or the console. Zeroize the WASM heap regions and overwrite and destroy the GPU buffers on finish, cancel or error.
 - **No checkpoint.** The search has no memory, so a stopped search restarts with a new nonce key (§5.3) and loses nothing. Nonce material is never written to disk.
 - **Foreground only:** the search runs while the app is visible with the screen kept on. The WebView is throttled in the background, so a hidden app pauses the search.
-- **CPU fallback:** N Web Workers, each with its own WASM instance and a disjoint counter range, running the same C filter. No `SharedArrayBuffer` is needed.
+- **CPU fallback:** N Web Workers, each with its own WASM instance and its own nonce key, running `pqsb_spend_search`. Independent keys need no counter coordination and no `SharedArrayBuffer`. The first worker to report a hit wins; the others are ended.
 
 ## 8. Fees and sizes
 
@@ -401,7 +426,9 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 ## 11. Open items
 
 - External cryptographic review of §3 (our derivation) and §6.3 (arrangement count), before mainnet with real value.
-- Nonce generation: option A or B of §5.3. The production kernel is not written yet; the bench kernel uses B.
+- The production WGSL kernel is not written yet. The bench kernel uses `base ⊕ c`, not the nonce of §5.3, and has no job export from the C core.
+- The TS worker is not written yet; it owes the funding check of §0.2.
+- WASM size: `pqsb.wasm` is 1.38 MB, mostly libsecp256k1 precomputed tables. A smaller table is a size/speed trade to measure.
 - Paper caveats we inherit: f is only sampled; App. C (pins) is not machine-checked nor independently reviewed; the Lean proofs do not cover the tag chains; levels 64 and 72 are marked open upstream; the script does not check the tag length, so pins rely on RIPEMD160 preimage resistance.
 - Quantum cost of the levels (Grover, about half the bits) is stated by the paper only for 91 bits and at rest.
 - Patent search before release.

@@ -13,9 +13,8 @@
 
 #include <secp256k1.h>
 
+#include "pqsb.h"
 #include "tx.h"
-
-#define PQSB_ERR_VERIFY (-4)
 
 /*
  * witness[n_wit - 1] is the witness script; script_pubkey = OP_0 <32>.

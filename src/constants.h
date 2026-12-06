@@ -21,4 +21,10 @@ extern const uint8_t PQSB_R_INV[32];
 
 #define PQSB_R_DER_LEN 21
 
+/*
+ * Known-answer tests of the hash primitives and a re-derivation of every
+ * constant with libsecp256k1. PQSB_OK or PQSB_ERR_SELFTEST.
+ */
+int pqsb_core_selftest(void);
+
 #endif

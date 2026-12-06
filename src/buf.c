@@ -9,12 +9,19 @@ void pqsb_buf_init(pqsb_buf *b, uint8_t *data, size_t cap) {
     b->overflow = 0;
 }
 
+void pqsb_buf_init_count(pqsb_buf *b) {
+    b->data = NULL;
+    b->cap = (size_t)-1;
+    b->len = 0;
+    b->overflow = 0;
+}
+
 void pqsb_buf_put(pqsb_buf *b, const uint8_t *src, size_t n) {
     if (b->overflow || n > b->cap - b->len) {
         b->overflow = 1;
         return;
     }
-    if (n > 0) {
+    if (n > 0 && b->data != NULL) {
         memcpy(b->data + b->len, src, n);
     }
     b->len += n;

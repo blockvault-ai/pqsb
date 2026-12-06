@@ -17,6 +17,7 @@ int main(void) {
     test_pool_rules();
     test_length_windows();
     test_search_level64();
+    test_api();
     if (pqsb_test_failures != 0) {
         fprintf(stderr, "%d failure(s)\n", pqsb_test_failures);
         return EXIT_FAILURE;

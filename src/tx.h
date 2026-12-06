@@ -52,6 +52,18 @@ int pqsb_tx_context_digest(const pqsb_tx *tx, const pqsb_script *s, unsigned k, 
 /* Sets output `index` to the nonce output carrying `nonce`. */
 void pqsb_tx_set_nonce_output(pqsb_tx *tx, size_t index, const uint8_t nonce[PQSB_NONCE_LEN]);
 
+/* 1 if the last output is a nonce output. */
+int pqsb_tx_ends_with_nonce(const pqsb_tx *tx);
+
+/*
+ * Nonce of try `counter` (SPEC.md 5.3): SHA256(key || counter as 8 bytes
+ * big-endian), one compression. The key is random per search and wiped, so
+ * the released nonce reveals no nonce of a failed try.
+ */
+#define PQSB_NONCE_KEY_LEN 32
+int pqsb_nonce_derive(const uint8_t key[PQSB_NONCE_KEY_LEN], uint64_t counter,
+                      uint8_t nonce[PQSB_NONCE_LEN]);
+
 /*
  * Digest plan for the search: every byte except the nonce is fixed, so the
  * SHA-256 state is absorbed once up to the nonce (outputs) and up to
@@ -82,5 +94,8 @@ int pqsb_tx_serialize(const pqsb_tx *tx, const pqsb_item *witness, size_t n_wit,
 
 /* txid in serialization (internal) byte order: SHA256d of the non-witness form. */
 int pqsb_tx_txid(const pqsb_tx *tx, uint8_t txid[32]);
+
+/* BIP141 weight: 3 * (size without witness) + (size with witness). */
+int pqsb_tx_weight(const pqsb_tx *tx, const pqsb_item *witness, size_t n_wit, uint32_t *weight);
 
 #endif

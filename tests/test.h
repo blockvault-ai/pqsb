@@ -18,5 +18,6 @@ void test_keys(void);
 void test_search_level64(void);
 void test_pool_rules(void);
 void test_length_windows(void);
+void test_api(void);
 
 #endif
