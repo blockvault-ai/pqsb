@@ -47,8 +47,11 @@ target_compile_definitions(pqsb_mbedtls PUBLIC MBEDTLS_CONFIG_FILE="pqsb_mbedtls
 # pqsb-core
 # ---------------------------------------------------------------------------
 add_library(pqsb_core STATIC
-  src/hash.c
+  src/buf.c
   src/constants.c
+  src/hash.c
+  src/script.c
+  src/tx.c
 )
 target_include_directories(pqsb_core PUBLIC include PRIVATE src)
 target_link_libraries(pqsb_core PUBLIC secp256k1 pqsb_mbedtls)
@@ -67,9 +70,15 @@ endif()
 # Tests: native on the host, node on Emscripten (crosscompiling emulator)
 # ---------------------------------------------------------------------------
 enable_testing()
-add_executable(pqsb_tests tests/test_core.c)
+file(READ tests/vectors/pins88_spend.hex PINS88_SPEND_HEX)
+file(READ tests/vectors/pins88_funding.hex PINS88_FUNDING_HEX)
+string(STRIP "${PINS88_SPEND_HEX}" PINS88_SPEND_HEX)
+string(STRIP "${PINS88_FUNDING_HEX}" PINS88_FUNDING_HEX)
+configure_file(tests/vectors.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/vectors.h @ONLY)
+
+add_executable(pqsb_tests tests/test_core.c tests/test_mainnet.c tests/txparse.c)
 target_link_libraries(pqsb_tests PRIVATE pqsb_core)
-target_include_directories(pqsb_tests PRIVATE src)
+target_include_directories(pqsb_tests PRIVATE src tests ${CMAKE_CURRENT_BINARY_DIR}/generated)
 if(EMSCRIPTEN)
   # The repo package.json declares "type": "module"; emit CommonJS explicitly.
   set_target_properties(pqsb_tests PROPERTIES SUFFIX ".cjs")

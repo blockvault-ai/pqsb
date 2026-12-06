@@ -31,6 +31,28 @@ Status: draft v0.1 (2026-12-06). Experimental, unaudited.
 - **GPU self-test before every run:** SHA-256 known-answer tests, and a planted-hit job whose expected hit is known. Fall back to CPU workers if either fails.
 - **Same C sources** can later be built for Android NDK / iOS if WebView performance is insufficient.
 
+## 0.2 Worker boundary (app ⇄ pqsb worker)
+
+The app knows nothing about scripts, pins, nonces or digests. It runs one dedicated Web Worker (`@blockvault/pqsb`), which hosts the WASM core and the GPU. The app passes only what follows.
+
+| Request | App sends | Worker returns |
+|---|---|---|
+| `selftest` | – | `{ ok, gpu: { available, kat, rate } }` |
+| `createVault` | `vaultKey` (32 B, §3.1), `level` | `{ address, scriptPubKey, witnessScriptHash }` |
+| `estimateSpend` | `level`, `outputs[]` | `{ vsize, weight }` (exact, from the serialization) |
+| `spendVault` | `vaultKey`, `level`, `utxo {txid, vout, value}`, `outputs[] {scriptPubKey, value}`, `locktime?` | progress events, then `{ txHex, txid, vsize, tries }` |
+| `cancel` | – | `{ cancelled, checkpoint }` |
+| `verifySpend` | `txHex`, `utxo {value, scriptPubKey}`, `witnessScript?` | `{ ok, reason? }` |
+
+Rules:
+
+- **Only secret crossing the boundary:** `vaultKey`, the 32-byte private key at `m/9393'/0'/v'`. The mnemonic never leaves the app. The app zeroizes its copy after `postMessage` with a transferable `ArrayBuffer`.
+- **Inside the worker:** the 79 scalars, the ordinary key and the GPU buffers are derived and live only in the WASM heap and the GPU. They are wiped on completion, cancel, error and `terminate()`.
+- **Outputs are final.** The app chooses payment, change and fee; the worker appends only the nonce output (§5.3) and never changes values.
+- **Never re-sign.** The worker is stateless; the app persists `{txHex, txid}` before broadcast (§9). A second `spendVault` for a vault with a persisted spend is refused by the app layer.
+- **Progress events** carry only `{ tries, ratePerSec, elapsedMs, backend: 'webgpu' | 'wasm' }`. No secret and no nonce.
+- **Transport:** `postMessage` with structured, versioned messages `{ v: 1, id, type, payload }`. Errors are `{ v: 1, id, error: { code, message } }`.
+
 ## 1. Scope
 
 - One construction: **PQSB-segwit with pins** (paper §6, App. C). It is a P2WSH output, its spend is standard and relays through the normal mempool.
@@ -82,10 +104,12 @@ Everything is derived deterministically from the wallet mnemonic, so vaults can 
 - `ikm = privkey(m/9393'/0'/v')`, 32 bytes.
 - `prk = HKDF-Extract(SHA-256, salt = "BlockVault/PQSB-segwit/v1", ikm)`.
 - `expand(label, len) = HKDF-Expand(prk, info = label, len)`, where labels are ASCII.
+- **Rejection sampling, never modular reduction.** `draw(label, bound)` returns the first `x = int_be(expand(label + "/" + k, 32))` for `k = 0, 1, 2, …` that satisfies the bound, with the top bits masked to the bound's bit length first. Every derived value is uniform and no bignum division is needed.
+- The app derives `ikm` with its existing BIP32 code and passes only those 32 bytes to the worker (§0.2).
 
 ### 3.2 Ordinary key
 
-`k_ord = int(expand("ordinary", 48)) mod (q − 1) + 1`, and `P_ord = k_ord·G` (compressed, 33 bytes).
+`k_ord = draw("ordinary", 1 ≤ x < q)` (no mask), and `P_ord = k_ord·G` (compressed, 33 bytes).
 
 ### 3.3 Secret scalars s₁..s₇₉
 
@@ -96,18 +120,19 @@ Every ± window must be disjoint from every other one, including across the `q/2
 3. Each value is drawn at least `L` away from its cell edges, inside `[cell.lo + L, cell.hi − L]`.
    - Adjacent scalars are then ≥ 2L + 1 apart, and `s` and `−s` are ≥ 4L + 1 apart.
    - `w ≈ 2^248.70`, so the draw interval `w − 2L ≈ 2^247.3` values, well above 2^200.
-4. Secret cell order: a permutation `π` of `0..78`, built by Fisher–Yates driven by `expand("perm", 8·N·8)`, consuming 64-bit words. Rejection-sample to avoid modulo bias; if the stream runs out, extend it with `expand("perm/" + counter, …)`.
-5. Value: `s_j = cell(π(j)).lo + L + (int(expand("scalar/" + j, 64)) mod (w − 2L))`, for `j = 1..79`.
-6. Self-check after derivation:
+4. Secret cell order: a permutation `π` of `0..78` by Fisher–Yates. For `i = 78 … 1`: `k = draw("perm/" + i, x ≤ i)` on the low byte of the draw (mask 7 bits), then swap `π[i]` and `π[k]`.
+5. Value: `s_j = cell(π(j−1)).lo + L + x`, with `x = draw("scalar/" + j, x < w − 2L)`, for `j = 1..79`.
+6. The constants `L`, `U.lo`, `w` and `w − 2L` are precomputed and re-checked at start-up with libsecp256k1 scalar operations (`pqsb_selftest`).
+7. Self-check after derivation:
    - sort all 158 values `±s_j`;
    - assert every gap is > 2L and every `s_j ≤ (q−1)/2`;
    - abort if any check fails.
 
 ### 3.4 Openings, commitments, tags
 
-- Opening: `Σ_j = DER(r, s_j) || 0x01`. This is always exactly 60 bytes:
-  `30 3a 02 15 <r:21> 02 20 <s_j:32> 01`.
-  Assert the length, assert `s_j`'s top byte is < 0x80, and assert the payload is exactly 32 bytes (`s_j ≥ 2^247` holds by construction).
+- Opening: `Σ_j = DER(r, s_j) || 0x01`. This is always exactly 60 bytes: `30 39 02 15 <r:21> 02 20 <s_j:32> 01` (DER body 57 bytes).
+  - `s_j ∈ [2^248 − 1, 2^255)`, so its minimal DER payload is exactly its 32-byte big-endian form: top byte < 0x80, and a `00` top byte only when the next byte is ≥ 0x80. Assert this.
+  - The public mainnet openings (§10) have this exact header.
 - Commitment: `C_j = HASH160(Σ_j)` (20 bytes).
 - Tag: `tag_j = SHA256(Σ_j)` (32 bytes). Note that `C_j = RIPEMD160(tag_j)`.
 

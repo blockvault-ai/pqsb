@@ -5,8 +5,8 @@
  * described in "Practical Quantum Safe Bitcoin" (Espresso Systems, 2026).
  * See SPEC.md. Experimental and unaudited.
  */
-#ifndef PQSB_H
-#define PQSB_H
+#ifndef PQSB_PUBLIC_H
+#define PQSB_PUBLIC_H
 
 #include <stddef.h>
 #include <stdint.h>

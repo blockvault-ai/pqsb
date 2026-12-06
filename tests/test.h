@@ -1,0 +1,18 @@
+#ifndef PQSB_TEST_H
+#define PQSB_TEST_H
+
+#include <stdio.h>
+
+extern int pqsb_test_failures;
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            pqsb_test_failures++;                                          \
+        }                                                                  \
+    } while (0)
+
+void test_mainnet_pins88(void);
+
+#endif
