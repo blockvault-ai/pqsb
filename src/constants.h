@@ -7,6 +7,9 @@
 
 #include <stdint.h>
 
+/* q, the secp256k1 group order */
+extern const uint8_t PQSB_Q[32];
+
 /* kappa = (q + 1) / 2 = 2^-1 mod q */
 extern const uint8_t PQSB_KAPPA[32];
 

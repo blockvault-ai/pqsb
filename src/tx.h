@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <mbedtls/sha256.h>
+
 #include "script.h"
 
 #define PQSB_MAX_OUTS 4
@@ -42,5 +44,43 @@ int pqsb_tx_sighash(const pqsb_tx *tx, const uint8_t hash_outputs[32],
 
 /* z_k of SPEC.md 5.2: SIGHASH_ALL digest at context k = 0..H. */
 int pqsb_tx_context_digest(const pqsb_tx *tx, const pqsb_script *s, unsigned k, uint8_t out[32]);
+
+/* OP_RETURN <32-byte nonce>, value 0: the last output in opreturn mode (SPEC.md 5.3). */
+#define PQSB_NONCE_LEN 32
+#define PQSB_NONCE_SCRIPT_LEN (2 + PQSB_NONCE_LEN)
+
+/* Sets output `index` to the nonce output carrying `nonce`. */
+void pqsb_tx_set_nonce_output(pqsb_tx *tx, size_t index, const uint8_t nonce[PQSB_NONCE_LEN]);
+
+/*
+ * Digest plan for the search: every byte except the nonce is fixed, so the
+ * SHA-256 state is absorbed once up to the nonce (outputs) and up to
+ * hashOutputs (each context k). One try then costs only the tails.
+ */
+typedef struct {
+    mbedtls_sha256_context outputs;
+    mbedtls_sha256_context context[PQSB_H + 1];
+    uint8_t tail[8];
+} pqsb_digest_plan;
+
+/* The last output of tx must be a nonce output (its nonce bytes are ignored). */
+int pqsb_plan_init(pqsb_digest_plan *plan, const pqsb_tx *tx, const pqsb_script *s);
+int pqsb_plan_hash_outputs(const pqsb_digest_plan *plan, const uint8_t nonce[PQSB_NONCE_LEN],
+                           uint8_t hash_outputs[32]);
+int pqsb_plan_digest(const pqsb_digest_plan *plan, const uint8_t hash_outputs[32], unsigned k,
+                     uint8_t out[32]);
+void pqsb_plan_free(pqsb_digest_plan *plan);
+
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+} pqsb_item;
+
+/* Segwit serialization with one witness for input 0 (BIP144). */
+int pqsb_tx_serialize(const pqsb_tx *tx, const pqsb_item *witness, size_t n_wit,
+                      uint8_t *out, size_t cap, size_t *len);
+
+/* txid in serialization (internal) byte order: SHA256d of the non-witness form. */
+int pqsb_tx_txid(const pqsb_tx *tx, uint8_t txid[32]);
 
 #endif

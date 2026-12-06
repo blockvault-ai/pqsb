@@ -149,6 +149,23 @@ int pqsb_script_code(const pqsb_script *s, unsigned k, const uint8_t **code, siz
     return PQSB_OK;
 }
 
+int pqsb_level_lengths(unsigned level, uint8_t lengths[PQSB_H]) {
+    unsigned l;
+    uint8_t d1;
+    switch (level) {
+    case 64: d1 = 58; break;
+    case 72: d1 = 57; break;
+    case 80: d1 = 56; break;
+    case 88: d1 = 55; break;
+    default: return PQSB_ERR_PARAM;
+    }
+    lengths[0] = d1;
+    for (l = 1; l < PQSB_H; l++) {
+        lengths[l] = PQSB_D_REST;
+    }
+    return PQSB_OK;
+}
+
 int pqsb_script_pubkey(const pqsb_script *s, uint8_t out[34]) {
     out[0] = 0x00;
     out[1] = 0x20;

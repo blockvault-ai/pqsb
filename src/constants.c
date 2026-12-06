@@ -7,6 +7,12 @@
 #include "hash.h"
 #include "keys.h"
 #include "pqsb.h"
+#include "u256.h"
+
+const uint8_t PQSB_Q[32] = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+    0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+};
 
 const uint8_t PQSB_KAPPA[32] = {
     0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -93,6 +99,19 @@ static int selftest_constants(void) {
     memcpy(scalar, PQSB_KAPPA, 32);
     if (ok && !(secp256k1_ec_seckey_tweak_add(ctx, scalar, PQSB_KAPPA) && memcmp(scalar, one, 32) == 0)) {
         ok = 0;
+    }
+
+    /* q == 2 kappa - 1; libsecp256k1 rejects q as a scalar and accepts q - 1 */
+    if (ok) {
+        uint8_t twice[32];
+        uint8_t q_minus_1[32];
+        (void)pqsb_u256_add(twice, PQSB_KAPPA, PQSB_KAPPA);
+        (void)pqsb_u256_sub(twice, twice, one);
+        (void)pqsb_u256_sub(q_minus_1, PQSB_Q, one);
+        if (pqsb_u256_cmp(twice, PQSB_Q) != 0 || secp256k1_ec_seckey_verify(ctx, PQSB_Q) ||
+            !secp256k1_ec_seckey_verify(ctx, q_minus_1)) {
+            ok = 0;
+        }
     }
 
     /* r * r^-1 == 1 mod q */

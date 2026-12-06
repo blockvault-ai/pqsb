@@ -30,6 +30,9 @@ int pqsb_script_build(const uint8_t commitments[PQSB_N][PQSB_COMMIT_LEN],
 /* scriptCode of context k (SPEC.md 5.2): k = 0 is the whole script. */
 int pqsb_script_code(const pqsb_script *s, unsigned k, const uint8_t **code, size_t *len);
 
+/* T lengths D_1..D_9 for a security level in bits (64, 72, 80, 88; SPEC.md 1). */
+int pqsb_level_lengths(unsigned level, uint8_t lengths[PQSB_H]);
+
 /* P2WSH scriptPubKey: OP_0 <SHA256(script)>, 34 bytes. */
 int pqsb_script_pubkey(const pqsb_script *s, uint8_t out[34]);
 

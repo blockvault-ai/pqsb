@@ -18,6 +18,7 @@ extern "C" {
 #define PQSB_OK 0
 #define PQSB_ERR_INTERNAL (-1)
 #define PQSB_ERR_SELFTEST (-2)
+#define PQSB_ERR_PARAM (-3)
 
 /*
  * Runs known-answer tests of every primitive and checks the protocol

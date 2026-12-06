@@ -51,9 +51,12 @@ add_library(pqsb_core STATIC
   src/constants.c
   src/hash.c
   src/keys.c
+  src/modq.c
   src/script.c
+  src/search.c
   src/tx.c
   src/u256.c
+  src/verify.c
 )
 target_include_directories(pqsb_core PUBLIC include PRIVATE src)
 target_link_libraries(pqsb_core PUBLIC secp256k1 pqsb_mbedtls)
@@ -78,7 +81,14 @@ string(STRIP "${PINS88_SPEND_HEX}" PINS88_SPEND_HEX)
 string(STRIP "${PINS88_FUNDING_HEX}" PINS88_FUNDING_HEX)
 configure_file(tests/vectors.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/vectors.h @ONLY)
 
-add_executable(pqsb_tests tests/test_core.c tests/test_keys.c tests/test_mainnet.c tests/txparse.c)
+add_executable(pqsb_tests
+  tests/spendcheck.c
+  tests/test_core.c
+  tests/test_keys.c
+  tests/test_mainnet.c
+  tests/test_search.c
+  tests/txparse.c
+)
 target_link_libraries(pqsb_tests PRIVATE pqsb_core)
 target_include_directories(pqsb_tests PRIVATE src tests ${CMAKE_CURRENT_BINARY_DIR}/generated)
 if(EMSCRIPTEN)

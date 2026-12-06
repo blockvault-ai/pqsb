@@ -15,5 +15,6 @@ extern int pqsb_test_failures;
 
 void test_mainnet_pins88(void);
 void test_keys(void);
+void test_search_level64(void);
 
 #endif
