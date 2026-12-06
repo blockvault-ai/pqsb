@@ -14,5 +14,6 @@ extern int pqsb_test_failures;
     } while (0)
 
 void test_mainnet_pins88(void);
+void test_keys(void);
 
 #endif

@@ -120,7 +120,7 @@ Every ± window must be disjoint from every other one, including across the `q/2
 3. Each value is drawn at least `L` away from its cell edges, inside `[cell.lo + L, cell.hi − L]`.
    - Adjacent scalars are then ≥ 2L + 1 apart, and `s` and `−s` are ≥ 4L + 1 apart.
    - `w ≈ 2^248.70`, so the draw interval `w − 2L ≈ 2^247.3` values, well above 2^200.
-4. Secret cell order: a permutation `π` of `0..78` by Fisher–Yates. For `i = 78 … 1`: `k = draw("perm/" + i, x ≤ i)` on the low byte of the draw (mask 7 bits), then swap `π[i]` and `π[k]`.
+4. Secret cell order: a permutation `π` of `0..78` by Fisher–Yates. For `i = 78 … 1`: `k = draw("perm/" + i, x ≤ i)` on the low byte of the draw, masked to the bit length of `i`, then swap `π[i]` and `π[k]`.
 5. Value: `s_j = cell(π(j−1)).lo + L + x`, with `x = draw("scalar/" + j, x < w − 2L)`, for `j = 1..79`.
 6. The constants `L`, `U.lo`, `w` and `w − 2L` are precomputed and re-checked at start-up with libsecp256k1 scalar operations (`pqsb_selftest`).
 7. Self-check after derivation:

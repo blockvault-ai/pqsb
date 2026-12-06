@@ -24,6 +24,12 @@ int pqsb_hkdf_sha256(const uint8_t *salt, size_t salt_len,
                      const uint8_t *info, size_t info_len,
                      uint8_t *out, size_t out_len);
 
+/* HKDF-Extract and HKDF-Expand with SHA-256, for one PRK and many labels. */
+int pqsb_hkdf_extract(const uint8_t *salt, size_t salt_len,
+                      const uint8_t *ikm, size_t ikm_len, uint8_t prk[32]);
+int pqsb_hkdf_expand(const uint8_t prk[32], const uint8_t *info, size_t info_len,
+                     uint8_t *out, size_t out_len);
+
 void pqsb_zeroize(void *buf, size_t len);
 
 #endif

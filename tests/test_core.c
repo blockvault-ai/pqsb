@@ -13,6 +13,7 @@ static void test_selftest(void) {
 int main(void) {
     test_selftest();
     test_mainnet_pins88();
+    test_keys();
     if (pqsb_test_failures != 0) {
         fprintf(stderr, "%d failure(s)\n", pqsb_test_failures);
         return EXIT_FAILURE;

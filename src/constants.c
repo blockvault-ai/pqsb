@@ -5,6 +5,7 @@
 #include <secp256k1.h>
 
 #include "hash.h"
+#include "keys.h"
 #include "pqsb.h"
 
 const uint8_t PQSB_KAPPA[32] = {
@@ -105,7 +106,7 @@ static int selftest_constants(void) {
 }
 
 int pqsb_selftest(void) {
-    if (!selftest_hashes() || !selftest_constants()) {
+    if (!selftest_hashes() || !selftest_constants() || !pqsb_keys_selftest()) {
         return PQSB_ERR_SELFTEST;
     }
     return PQSB_OK;

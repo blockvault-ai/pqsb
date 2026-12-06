@@ -56,6 +56,24 @@ int pqsb_hkdf_sha256(const uint8_t *salt, size_t salt_len,
     return PQSB_OK;
 }
 
+int pqsb_hkdf_extract(const uint8_t *salt, size_t salt_len,
+                      const uint8_t *ikm, size_t ikm_len, uint8_t prk[32]) {
+    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (md == NULL || mbedtls_hkdf_extract(md, salt, salt_len, ikm, ikm_len, prk) != 0) {
+        return PQSB_ERR_INTERNAL;
+    }
+    return PQSB_OK;
+}
+
+int pqsb_hkdf_expand(const uint8_t prk[32], const uint8_t *info, size_t info_len,
+                     uint8_t *out, size_t out_len) {
+    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (md == NULL || mbedtls_hkdf_expand(md, prk, 32, info, info_len, out, out_len) != 0) {
+        return PQSB_ERR_INTERNAL;
+    }
+    return PQSB_OK;
+}
+
 void pqsb_zeroize(void *buf, size_t len) {
     mbedtls_platform_zeroize(buf, len);
 }
