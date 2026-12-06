@@ -52,6 +52,7 @@ add_library(pqsb_core STATIC
   src/hash.c
   src/keys.c
   src/modq.c
+  src/pool.c
   src/script.c
   src/search.c
   src/tx.c
@@ -86,6 +87,7 @@ add_executable(pqsb_tests
   tests/test_core.c
   tests/test_keys.c
   tests/test_mainnet.c
+  tests/test_pool.c
   tests/test_search.c
   tests/txparse.c
 )
@@ -100,3 +102,16 @@ if(PQSB_SANITIZE AND NOT EMSCRIPTEN)
   target_link_options(pqsb_tests PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME pqsb_tests COMMAND pqsb_tests)
+
+# ---------------------------------------------------------------------------
+# Test-only CLI for the Bitcoin Core regtest harness (tools/regtest.sh)
+# ---------------------------------------------------------------------------
+if(NOT EMSCRIPTEN)
+  add_executable(pqsb_tool tools/pqsb_tool.c)
+  target_link_libraries(pqsb_tool PRIVATE pqsb_core)
+  target_include_directories(pqsb_tool PRIVATE src)
+  if(PQSB_SANITIZE)
+    target_compile_options(pqsb_tool PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(pqsb_tool PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()

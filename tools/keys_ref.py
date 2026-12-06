@@ -17,7 +17,7 @@ L = 2**247 - 1
 U_LO = L + 1
 U_HI = (Q - 1) // 2 - L
 W = (U_HI - U_LO + 1) // N
-SALT = b"BlockVault/PQSB-segwit/v1"
+SALT_PREFIX = "BlockVault/PQSB-segwit/v1/level/"
 MAX_TRIES = 256
 
 
@@ -71,8 +71,8 @@ def opening(s: int) -> bytes:
     return b"\x30" + bytes([len(body)]) + body + b"\x01"
 
 
-def derive(ikm: bytes) -> tuple[int, list[int], list[int]]:
-    prk = hkdf_extract(SALT, ikm)
+def derive(ikm: bytes, level: int) -> tuple[int, list[int], list[int]]:
+    prk = hkdf_extract(f"{SALT_PREFIX}{level}".encode("ascii"), ikm)
     k_ord = draw_ordinary(prk)
     perm = list(range(N))
     for i in range(N - 1, 0, -1):
@@ -85,9 +85,21 @@ def derive(ikm: bytes) -> tuple[int, list[int], list[int]]:
     return k_ord, perm, scalars
 
 
+def check_separation(scalars: list[int]) -> None:
+    """All 2N windows of radius L around +-s_j are pairwise disjoint mod q."""
+    centres = sorted([s for s in scalars] + [Q - s for s in scalars])
+    for a, b in zip(centres, centres[1:]):
+        assert b - a > 2 * L
+    assert centres[0] + Q - centres[-1] > 2 * L
+    assert all(L < s <= (Q - 1) // 2 - L for s in scalars)
+
+
 def main() -> None:
     ikm = bytes(range(32))
-    k_ord, perm, scalars = derive(ikm)
+    level = 80
+    k_ord, perm, scalars = derive(ikm, level)
+    check_separation(scalars)
+    assert derive(ikm, 88)[2] != scalars
     all_s = b"".join(s.to_bytes(32, "big") for s in scalars)
     all_open = b"".join(opening(s) for s in scalars)
     assert all(len(opening(s)) == 60 for s in scalars)

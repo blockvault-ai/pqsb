@@ -100,9 +100,9 @@ void test_search_level64(void) {
         ikm[i] = (uint8_t)(0xa0 + i);
     }
     CHECK(ctx != NULL);
-    CHECK(pqsb_keys_derive(ctx, ikm, &keys) == PQSB_OK);
+    CHECK(pqsb_keys_derive(ctx, ikm, LEVEL, &keys) == PQSB_OK);
     make_template(&tmpl);
-    CHECK(pqsb_search_init(&search, &keys, LEVEL, &tmpl) == PQSB_OK);
+    CHECK(pqsb_search_init(&search, &keys, &tmpl) == PQSB_OK);
     test_plan_matches_reference(&tmpl);
 
     (void)pqsb_sha256(base_label, sizeof base_label - 1, base);

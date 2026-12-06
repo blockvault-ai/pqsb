@@ -41,12 +41,15 @@ The app knows nothing about scripts, pins, nonces or digests. It runs one dedica
 | `createVault` | `vaultKey` (32 B, §3.1), `level` | `{ address, scriptPubKey, witnessScriptHash }` |
 | `estimateSpend` | `level`, `outputs[]` | `{ vsize, weight }` (exact, from the serialization) |
 | `spendVault` | `vaultKey`, `level`, `utxo {txid, vout, value}`, `outputs[] {scriptPubKey, value}`, `locktime?` | progress events, then `{ txHex, txid, vsize, tries }` |
-| `cancel` | – | `{ cancelled, checkpoint }` |
+| `cancel` | – | `{ cancelled }` |
 | `verifySpend` | `txHex`, `utxo {value, scriptPubKey}`, `witnessScript?` | `{ ok, reason? }` |
 
 Rules:
 
-- **Only secret crossing the boundary:** `vaultKey`, the 32-byte private key at `m/9393'/0'/v'`. The mnemonic never leaves the app. The app zeroizes its copy after `postMessage` with a transferable `ArrayBuffer`.
+- **Only secret crossing the boundary:** `vaultKey`, the 32-byte private key at `m/9393'/coin'/v'` (§3.1). The mnemonic never leaves the app. The app zeroizes its copy after `postMessage` with a transferable `ArrayBuffer`.
+- **Levels 64 and 72 are refused unless the request names a test network.** The worker checks it, not only the UI.
+- **Fee sanity:** the worker refuses a spend whose outputs exceed the UTXO value, or whose fee is above a hard cap, before any search starts. A signature spent on a wrong fee cannot be redone.
+- **The witness script stays inside the worker** until the spend is returned: `createVault` returns only the address, the scriptPubKey and the script hash (§9.3).
 - **Inside the worker:** the 79 scalars, the ordinary key and the GPU buffers are derived and live only in the WASM heap and the GPU. They are wiped on completion, cancel, error and `terminate()`.
 - **Outputs are final.** The app chooses payment, change and fee; the worker appends only the nonce output (§5.3) and never changes values.
 - **Never re-sign.** The worker is stateless; the app persists `{txHex, txid}` before broadcast (§9). A second `spendVault` for a vault with a persisted spend is refused by the app layer.
@@ -66,7 +69,7 @@ Rules:
 | **80.09** | **56** | **59** | **2^31.79** | **mainnet default** |
 | 88.09 | 55 | 59 | 2^39.79 | mainnet, opt-in (desktop-class hardware) |
 
-- Not covered: PQSB-legacy, the 91-bit (h = 8, N = 110) lock, and GPU solvers.
+- Not covered: PQSB-legacy and the 91-bit (h = 8, N = 110) lock. The GPU is used only as a filter (§7); there is no stand-alone GPU solver.
 
 ## 2. Notation and constants
 
@@ -100,12 +103,14 @@ Everything is derived deterministically from the wallet mnemonic, so vaults can 
 
 ### 3.1 Vault root
 
-- Path: `m/9393'/0'/v'` (BIP32 from the BIP39 seed), where `v` is the vault index (0, 1, 2, …).
-- `ikm = privkey(m/9393'/0'/v')`, 32 bytes.
-- `prk = HKDF-Extract(SHA-256, salt = "BlockVault/PQSB-segwit/v1", ikm)`.
+- Path: `m/9393'/coin'/v'` (BIP32 from the BIP39 seed), where `v` is the vault index (0, 1, 2, …) and `coin` is 0 on mainnet and 1 on test networks. Every step is hardened.
+- `ikm = privkey(m/9393'/coin'/v')`, 32 bytes. Its public key and any xpub on this path are never computed or exported.
+- `prk = HKDF-Extract(SHA-256, salt = "BlockVault/PQSB-segwit/v1/level/" + level, ikm)`, with `level` in decimal (64, 72, 80, 88).
+  - **One lock, one set of secrets.** The paper's key is single-use, and openings shared by two locks weaken both. The level is part of the salt, so the four levels of one vault key share no opening and no ordinary key.
 - `expand(label, len) = HKDF-Expand(prk, info = label, len)`, where labels are ASCII.
 - **Rejection sampling, never modular reduction.** `draw(label, bound)` returns the first `x = int_be(expand(label + "/" + k, 32))` for `k = 0, 1, 2, …` that satisfies the bound, with the top bits masked to the bound's bit length first. Every derived value is uniform and no bignum division is needed.
 - The app derives `ikm` with its existing BIP32 code and passes only those 32 bytes to the worker (§0.2).
+- **Seed entropy bounds the at-rest security.** The paper's secrets are fresh with min-entropy close to 256 bits; ours come from the mnemonic. A 12-word seed caps everything at 128 bits classically, so vaults should use a 24-word seed (§9.3).
 
 ### 3.2 Ordinary key
 
@@ -249,13 +254,19 @@ witnessScript
 
 | Mode | Varies | In proof model | Use |
 |---|---|---|---|
-| `opreturn` (default) | 32-byte ρ in the last output | **yes** (paper Thm. 2, uniform 256-bit nonce) | all real spends |
+| `opreturn` (default) | 32-byte ρ in the last output | **yes, if every try uses a fresh uniform ρ** (paper §4.3, App. D.1) | all real spends |
 | `locktime` | `nLockTime ∈ [500,000,000, 500,000,000 + 2^29)`, then `nSequence = 0x80000000 \| k` | no (paper Remark 3, "unverified") | parsing / vector tests only |
 
-- In `opreturn` mode:
-  - draw a fresh random 32-byte base per round;
-  - try `ρ = base ⊕ counter` (counter in the low 8 bytes);
-  - never reuse a base.
+- **What the proof assumes:** a fresh uniform 256-bit nonce per try, and "the failed rounds release nothing, and their nonces stay hidden" (paper §3.4).
+- **How ρ is generated (decision pending, §11):**
+
+| Option | ρ for try `c` | In the proof | GPU cost per try |
+|---|---|---|---|
+| A (target) | `SHA256(k ‖ c)` with a random 32-byte `k` per search, wiped at the end | yes: the released ρ reveals no failed nonce | 9 compressions |
+| B (bench kernel today) | `base ⊕ c`, random 32-byte `base` per search | no: the released ρ reveals every failed nonce | 8 compressions |
+
+  - Effect of B: each failed nonce tells an attacker that no secret scalar lies in two windows of relative size 2^−31 around a known value. Over a whole level-80 search this is about 2.5 bits about the position of each unopened scalar, out of about 247. We know no attack from it, but it is outside the proof.
+  - `k` and `base` come from the platform CSPRNG, are never stored, and are never reused. A search that stops resumes with a new one: the search has no memory.
 - The nonce output is last, so `hashOutputs` has a fixed midstate and only its tail changes per try.
 
 ## 6. Signing (search)
@@ -275,6 +286,9 @@ For position ℓ with challenge `d = d_ℓ` and length window `[lo, hi]` from `D
 3. **Pool feasibility.** Simulate §4.4 with the honest choice. Each pinned position i needs the entry at depth `depth(e_i) + i − 1` after the removal to exist, and that entry must not be any `e_m` for a later position m.
 4. **Arrangement count.** It must equal μ = 120 (§6.3). Drop the candidate otherwise (≈5% are dropped).
 5. **Keys.** Build `A_ℓ` and `B_ℓ` (§6.4). If either is the point at infinity, drop the candidate (probability ≈ 2^−250).
+6. **The release rule is public.** Steps 2–4 read only the commitment indices that the released spend shows. No other filter may depend on the secret scalars, and the first accepted candidate is the one released: never choose among several hits.
+
+Measured over random matches (`tests/test_pool.c`), against the paper: entries distinct 0.622 (exact 0.6233), pool feasible 0.609 (paper's W: 0.6080), 120 arrangements 0.950 (paper's sampled f ≈ 0.95). So about 36% of the nonces that match all nine positions are released.
 
 ### 6.3 Arrangement count (forger's variants)
 
@@ -301,10 +315,12 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
    - enforces the limits (201 ops, 3,600-byte script, 80-byte items, 100 items);
    - runs full ECDSA checks (BIP66 strict DER, then `secp256k1_ecdsa_verify`, which requires low-s) and minimal-number rules;
    - the witness must pass.
-   - Test-time cross-check: digests and serialization are recomputed in TS with `bitcoinjs-lib` (`hashForWitnessV0`), an independent implementation.
 2. **Negative check:** the same witness with the payment output reduced by 1 sat must fail.
-3. **Node check:** `testmempoolaccept` on a node, when one is reachable.
+3. **Arrangements on the final witness:** recount from the serialized witness; it must be 120.
 4. **Persist, then broadcast:** persist `{signedTxHex, txid}` first, then broadcast.
+
+- **All of this is offline.** A signed spend shows the openings, so the first node that sees it counts as the broadcast. Never send it to a third-party node for a "test" before it is persisted.
+- **Bitcoin Core is the reference, at test time.** `tools/regtest.sh` funds a vault on regtest, spends it with our code, and requires `testmempoolaccept` (policy), a mined block (consensus), the same txid, and a rejection of the −1 sat variant. It must pass before any release.
 
 ## 7. GPU filter interface (job contract)
 
@@ -329,13 +345,13 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 
 - **C re-checks every candidate** from the counter alone (§6.2–6.5). Candidates are hints, never trusted.
 - **Secrets stay in memory only:** WASM heap and GPU buffers. Never write them to disk, logs, IndexedDB, `postMessage` to the main thread, or the console. Zeroize the WASM heap regions and overwrite and destroy the GPU buffers on finish, cancel or error.
-- **Checkpoint (non-secret):** `{vaultIndex, txTemplateHash, nonceBase, lastCounter}`. Resuming re-derives the secrets after biometric unlock.
-- **Foreground only:** the search runs while the app is visible with the screen kept on. The WebView is throttled in the background, so a hidden app pauses the search and resumes from the checkpoint.
+- **No checkpoint.** The search has no memory, so a stopped search restarts with a new nonce key (§5.3) and loses nothing. Nonce material is never written to disk.
+- **Foreground only:** the search runs while the app is visible with the screen kept on. The WebView is throttled in the background, so a hidden app pauses the search.
 - **CPU fallback:** N Web Workers, each with its own WASM instance and a disjoint counter range, running the same C filter. No `SharedArrayBuffer` is needed.
 
 ## 8. Fees and sizes
 
-- **Spend weight:** ≤ 4,411 WU (≤ 1,103 vB) with 1 P2WPKH payment output plus the nonce output, no change (paper App. C).
+- **Spend weight:** about 4,412 WU (1,103–1,104 vB) with 1 P2WPKH payment output plus the nonce output, no change. The paper's bound of 4,411 WU (App. C) is for D₁ = 55; each level below adds 1 WU. Bitcoin Core reports 1,104 vB for our regtest spends at levels 64 and 72.
   - P2WSH or P2TR payment: +12 vB.
   - Change output: +31 vB (P2WPKH) or +43 vB (P2WSH).
   - The builder computes the exact size from the serialization. Do not estimate it.
@@ -344,16 +360,23 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 
 ## 9. Operational safety rules
 
-1. **Exactly one UTXO per vault.**
+1. **Exactly one UTXO per vault, exactly one signature per vault.**
    - Show the address for a single deposit and mark it "funded, do not reuse" once a payment is seen.
-   - Extra UTXOs at a vault address are flagged. Spending them needs a second signature, which weakens the lock; this is allowed only with an explicit warning.
+   - Extra UTXOs at a vault address are never spent: the paper's bound holds for one released signature only. Anyone can send dust to the address, so extra outputs are shown as locked for good and ignored.
+   - Sign only after the funding transaction is confirmed. If the funding is replaced, the signature is spent on an outpoint that no longer exists.
 2. **Restore from seed.**
    - Scan vault indices `v = 0..` with a gap limit of 5, via address history.
    - If an address has ever had a spend (confirmed or in mempool), the vault is `spent` and must never be signed again.
+   - A restored wallet cannot see a spend that was signed and then dropped from the mempool. Before the first signature after a restore, the user must confirm that no other device ever signed for that vault.
 3. **Unspent vs in flight.**
-   - Unspent coins carry about 150-bit security (paper §7.3).
-   - A spend in flight carries the level's bound, so broadcast promptly and pay the "fastest" fee.
-4. **Limits.** The paper suggests at most ~3,300 BTC per address at 88 bits. Our UI caps at a far lower configurable limit while the feature is experimental.
+   - Unspent coins: the paper gives about 150 bits (§8.3), because a P2WSH output shows only a hash of the script. This holds only while the witness script, the commitments and `P_ord` stay secret, and only up to the seed's entropy (§3.1). None of them is exported, logged or sent to a server before the spend.
+   - A spend in flight carries the level's bound until it is buried, so broadcast promptly and pay the "fastest" fee. A reorg reopens the window.
+   - A stuck spend is rebroadcast byte for byte, or bumped by a child transaction (CPFP) from the payment output. It is never re-signed.
+   - The lock is secure if either the hash-based construction or ECDSA holds (paper §8.3): a forger needs both the level's work and a forged ordinary signature.
+4. **Limits.**
+   - The levels are classical bounds on a forger working inside the in-flight window. The paper's scale estimate ("not a proof") is ~1,060 blocks of the network's hashing, about 3,300 BTC of block rewards, at 88 bits.
+   - By the same method, **80 bits is about 4 blocks, about 13 BTC** (our calculation). The UI cap at the default level must stay well below that, and larger amounts use level 88.
+   - The paper has "not formally established when a security level is sufficient", and signing time has high variance.
 
 ## 10. Public test vectors (chain data only)
 
@@ -366,17 +389,21 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
   - item sizes match §4.3, with `T_1` of 55 bytes and the top index `0x4c` (76);
   - decoded script depths match §4 exactly;
   - one P2WPKH output, 29,494 sats.
-- **Tests:**
+- **Tests (`tests/test_mainnet.c`):**
   1. Parse the spend.
   2. Rebuild the script from its 79 commitments and `P_ord`: the bytes must be identical and its hash must equal the funding output.
-  3. `model.ts` accepts the witness.
-  4. The arrangement count of the released spend is 120.
-  5. Mutations must be rejected: amount −1 sat, two tags swapped, an index moved, a `T` padded by one byte.
+  3. The interpreter (`verify.c`) accepts the witness, and all 37 ECDSA relations hold.
+  4. Our pool rule reproduces the released depths and pins, and the arrangement count is 120.
+  5. Mutations must be rejected: amount −1 sat, two tags swapped, an index moved, `A` and `B` exchanged, a `T` padded by one byte.
+  6. Our serializer reproduces the raw transaction byte for byte, and our txid matches.
 - **Second public vector (no pins):** spend `aa73b4816285c47069c989753a756c0afe24924a7140fd4456d8c1459e3bc8b7`. Use it for parser robustness only; that layout is not built.
 
 ## 11. Open items
 
 - External cryptographic review of §3 (our derivation) and §6.3 (arrangement count), before mainnet with real value.
+- Nonce generation: option A or B of §5.3. The production kernel is not written yet; the bench kernel uses B.
+- Paper caveats we inherit: f is only sampled; App. C (pins) is not machine-checked nor independently reviewed; the Lean proofs do not cover the tag chains; levels 64 and 72 are marked open upstream; the script does not check the tag length, so pins rely on RIPEMD160 preimage resistance.
+- Quantum cost of the levels (Grover, about half the bits) is stated by the paper only for 91 bits and at rest.
 - Patent search before release.
 - License request to Espresso Systems is pending (GitHub issue #3 asks for MIT/Apache).
 - On-device rate measurements on Android and iOS, to set the level/time table shown to users.

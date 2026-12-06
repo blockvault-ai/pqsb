@@ -287,19 +287,17 @@ int pqsb_verify_spend(const secp256k1_context *ctx, const pqsb_tx *tx,
     m.script = witness[n_wit - 1].data;
     m.script_len = witness[n_wit - 1].len;
 
-    if (m.script_len > SCRIPT_SIZE_MAX || script_pubkey[0] != 0x00 || script_pubkey[1] != 0x20 ||
-        pqsb_sha256(m.script, m.script_len, h) != PQSB_OK || memcmp(h, script_pubkey + 2, 32) != 0 ||
-        pqsb_tx_hash_outputs(tx, m.hash_outputs) != PQSB_OK) {
-        return PQSB_ERR_VERIFY;
-    }
-    for (i = 0; i + 1 < n_wit; i++) {
-        if (!push(&m, witness[i].data, witness[i].len)) {
-            return PQSB_ERR_VERIFY;
-        }
+    ok = m.script_len <= SCRIPT_SIZE_MAX && script_pubkey[0] == 0x00 && script_pubkey[1] == 0x20 &&
+         pqsb_sha256(m.script, m.script_len, h) == PQSB_OK && memcmp(h, script_pubkey + 2, 32) == 0 &&
+         pqsb_tx_hash_outputs(tx, m.hash_outputs) == PQSB_OK;
+    for (i = 0; ok && i + 1 < n_wit; i++) {
+        ok = push(&m, witness[i].data, witness[i].len);
     }
 
     /* CLEANSTACK: exactly one element left, and it is true. */
-    ok = run(&m) && m.size == 1 && m.st[0].len == 1 && m.st[0].data[0] == 1;
+    ok = ok && run(&m) && m.size == 1 && m.st[0].len == 1 && m.st[0].data[0] == 1;
+
+    /* The machine held the openings; wipe it on every path. */
     pqsb_zeroize(&m, sizeof m);
     return ok ? PQSB_OK : PQSB_ERR_VERIFY;
 }

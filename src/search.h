@@ -61,11 +61,17 @@ typedef struct {
 
 /*
  * tx: the spend template, last output = nonce output (SPEC.md 5.1).
- * keys must outlive the search. level selects D_1 (SPEC.md 1).
+ * keys must outlive the search; their level selects D_1 (SPEC.md 1).
  */
-int pqsb_search_init(pqsb_search *s, const pqsb_vault_keys *keys, unsigned level, const pqsb_tx *tx);
+int pqsb_search_init(pqsb_search *s, const pqsb_vault_keys *keys, const pqsb_tx *tx);
 
-/* 1 = accepted (c filled), 0 = rejected, < 0 = error. */
+/* Window [lo, hi] of t for an OP_SIZE of D in 55..59 (SPEC.md 2.1). */
+int pqsb_length_window(uint8_t d, uint8_t lo[32], uint8_t hi[32]);
+
+/* DER(r, t) || SIGHASH_ALL; fails unless it is exactly D bytes (SPEC.md 6.4). */
+int pqsb_short_sig(const uint8_t t[32], uint8_t d, uint8_t *out);
+
+/* 1 = accepted (c filled), 0 = rejected (c wiped if it held matches), < 0 = error. */
 int pqsb_search_try(pqsb_search *s, const uint8_t nonce[PQSB_NONCE_LEN], pqsb_candidate *c);
 
 void pqsb_search_free(pqsb_search *s);

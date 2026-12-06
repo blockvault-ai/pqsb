@@ -13,6 +13,8 @@
 #include "params.h"
 
 typedef struct {
+    /* Security level the secrets are bound to (SPEC.md 3.1). */
+    unsigned level;
     uint8_t k_ord[32];
     uint8_t p_ord[PQSB_PUBKEY_LEN];
     /* Index j-1 holds s_j / Sigma_j / C_j / tag_j (SPEC.md 3.5). */
@@ -22,8 +24,13 @@ typedef struct {
     uint8_t tag[PQSB_N][PQSB_TAG_LEN];
 } pqsb_vault_keys;
 
-/* Derive all key material from ikm = privkey(m/9393'/0'/v'). Runs the 3.3.7 self-check. */
-int pqsb_keys_derive(const secp256k1_context *ctx, const uint8_t ikm[32], pqsb_vault_keys *out);
+/*
+ * Derive all key material from ikm = privkey(m/9393'/coin'/v') for one level
+ * (64, 72, 80, 88). Each level gets unrelated secrets, so two locks never
+ * share an opening. Runs the 3.3.7 self-check.
+ */
+int pqsb_keys_derive(const secp256k1_context *ctx, const uint8_t ikm[32], unsigned level,
+                     pqsb_vault_keys *out);
 
 void pqsb_keys_wipe(pqsb_vault_keys *keys);
 

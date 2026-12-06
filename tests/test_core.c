@@ -14,6 +14,8 @@ int main(void) {
     test_selftest();
     test_mainnet_pins88();
     test_keys();
+    test_pool_rules();
+    test_length_windows();
     test_search_level64();
     if (pqsb_test_failures != 0) {
         fprintf(stderr, "%d failure(s)\n", pqsb_test_failures);

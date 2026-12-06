@@ -6,12 +6,14 @@
 #include "constants.h"
 #include "hash.h"
 #include "pqsb.h"
+#include "script.h"
 #include "u256.h"
 
 #define DRAW_MAX_TRIES 256u
 #define LABEL_MAX 32
+#define SALT_MAX 48
 
-static const char SALT[] = "BlockVault/PQSB-segwit/v1";
+static const char SALT_FORMAT[] = "BlockVault/PQSB-segwit/v1/level/%u";
 
 const uint8_t PQSB_L[32] = {
     0x00, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -250,14 +252,26 @@ static int derive_public_parts(pqsb_vault_keys *out) {
     return PQSB_OK;
 }
 
-int pqsb_keys_derive(const secp256k1_context *ctx, const uint8_t ikm[32], pqsb_vault_keys *out) {
+int pqsb_keys_derive(const secp256k1_context *ctx, const uint8_t ikm[32], unsigned level,
+                     pqsb_vault_keys *out) {
     uint8_t prk[32];
+    uint8_t lengths[PQSB_H];
+    char salt[SALT_MAX];
     secp256k1_pubkey point;
     size_t ser_len = PQSB_PUBKEY_LEN;
+    int salt_len;
     int rc;
 
     memset(out, 0, sizeof *out);
-    rc = pqsb_hkdf_extract((const uint8_t *)SALT, sizeof SALT - 1, ikm, 32, prk);
+    if (pqsb_level_lengths(level, lengths) != PQSB_OK) {
+        return PQSB_ERR_PARAM;
+    }
+    salt_len = snprintf(salt, sizeof salt, SALT_FORMAT, level);
+    if (salt_len <= 0 || (size_t)salt_len >= sizeof salt) {
+        return PQSB_ERR_INTERNAL;
+    }
+    out->level = level;
+    rc = pqsb_hkdf_extract((const uint8_t *)salt, (size_t)salt_len, ikm, 32, prk);
     if (rc == PQSB_OK) {
         rc = draw_ordinary(ctx, prk, out->k_ord);
     }
