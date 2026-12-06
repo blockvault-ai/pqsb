@@ -15,7 +15,8 @@ const ITER = 16;
 const NI = 316;
 const MAX_HITS = 1024;
 const CHECK_COUNT = 64;
-const BENCH_MS = 15000;
+const BENCH_MS = Number(globalThis.__pqsbBenchMs ?? new URLSearchParams(globalThis.location?.search ?? '').get('ms') ?? 15000);
+const WINDOW_MS = 10000;
 const TARGET_DISPATCH_MS = 80;
 const HIT_RATE_LOG2 = -16;
 const LEVELS = [
@@ -25,8 +26,9 @@ const LEVELS = [
   [88, 39.79],
 ];
 
-const logEl = document.getElementById('log');
-const report = { ua: navigator.userAgent, startedAt: new Date().toISOString() };
+const logEl = globalThis.document?.getElementById('log') ?? { textContent: '' };
+const report = { ua: navigator.userAgent, href: globalThis.location?.href, benchMs: BENCH_MS, startedAt: new Date().toISOString(), done: false };
+globalThis.__pqsbReport = report;
 
 function log(msg) {
   logEl.textContent += `${msg}\n`;
@@ -312,6 +314,10 @@ async function runSearch(device, state, pipes, job, table) {
   let totalHits = 0;
   let batches = 0;
   const samples = [];
+  const windows = [];
+  let winNonces = 0;
+  let winMs = 0;
+  report.liveWindows = windows;
   const zero = new Uint32Array(1);
   const t0 = performance.now();
   while (performance.now() - t0 < BENCH_MS) {
@@ -333,6 +339,13 @@ async function runSearch(device, state, pipes, job, table) {
     if (batches > 0) {
       warmNonces += nonces;
       warmMs += ms;
+      winNonces += nonces;
+      winMs += ms;
+      if (winMs >= WINDOW_MS) {
+        windows.push({ atSec: Math.round((performance.now() - t0) / 1000), mPerSec: Number(((winNonces / winMs) / 1000).toFixed(2)) });
+        winNonces = 0;
+        winMs = 0;
+      }
     }
     batches++;
     const perDispatchRate = nonces / perBatch / ms;
@@ -356,6 +369,7 @@ async function runSearch(device, state, pipes, job, table) {
     expectedHits: Math.round(expectedHits),
     sampledHits: samples.length,
     sampledHitsVerified: verified,
+    windows,
   };
   report.levels = LEVELS.map(([level, log2]) => ({ level, expectedNonces: 2 ** log2, expectedSeconds: Math.round(2 ** log2 / rate) }));
   log(`rate: ${(rate / 1e6).toFixed(2)} M nonces/s (workgroups ${groups})`);
@@ -367,6 +381,7 @@ async function runSearch(device, state, pipes, job, table) {
 
 async function post() {
   report.finishedAt = new Date().toISOString();
+  report.done = true;
   try {
     await fetch('/result', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) });
     log('result posted');
