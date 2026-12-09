@@ -4,12 +4,12 @@
   "description": "Post-quantum Bitcoin vaults (PQSB-segwit with tags): one-time spends that are safe against a quantum attacker, signed on WebGPU or WASM.",
   "license": "MIT",
   "author": "BlockVault <dev@blockvault.ai>",
-  "homepage": "https://github.com/blocklack/pqsb#readme",
+  "homepage": "https://github.com/blockvault-ai/pqsb#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/blocklack/pqsb.git"
+    "url": "git+https://github.com/blockvault-ai/pqsb.git"
   },
-  "bugs": "https://github.com/blocklack/pqsb/issues",
+  "bugs": "https://github.com/blockvault-ai/pqsb/issues",
   "keywords": [
     "bitcoin",
     "post-quantum",

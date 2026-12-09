@@ -129,7 +129,7 @@ Spend size: 4,889 WU / 1,223 vB (2,686-byte script, 45 witness items).
 ## Build from source
 
 ```sh
-git clone --recurse-submodules https://github.com/blocklack/pqsb && cd pqsb
+git clone --recurse-submodules https://github.com/blockvault-ai/pqsb && cd pqsb
 npm ci
 source ~/emsdk/emsdk_env.sh   # emsdk 7.0.3
 tools/build-wasm.sh           # rebuilds dist/ and prints its SHA-256
