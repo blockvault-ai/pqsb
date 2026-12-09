@@ -4,7 +4,7 @@
  * Never use it with real keys: the vault key is passed on the command line.
  *
  *   pqsb_tool lock  <key_hex> <level>
- *   pqsb_tool spend <key_hex> <level> <prev_txid> <vout> <value> <dest_spk_hex> <dest_value>
+ *   pqsb_tool spend <key_hex> <level> <funding_tx_hex> <vout> <dest_spk_hex> <dest_value> <max_fee>
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,8 +15,10 @@
 #define BATCH 65536u
 #define MAX_BATCHES ((uint64_t)1 << 20)
 #define DEST_SCRIPT_MAX 64
+#define FUNDING_MAX 100000
 
 static uint8_t raw[PQSB_TX_MAX];
+static uint8_t funding[FUNDING_MAX];
 
 static int hex_nibble(char c) {
     if (c >= '0' && c <= '9') {
@@ -69,22 +71,20 @@ static int cmd_lock(const uint8_t *key, uint32_t level) {
 }
 
 static int cmd_spend(const uint8_t *key, uint32_t level, char **argv) {
-    uint8_t prev_txid[PQSB_TXID_LEN];
     uint8_t txid[PQSB_TXID_LEN];
     uint8_t outputs[9 + DEST_SCRIPT_MAX];
-    uint64_t prev_value = strtoull(argv[2], NULL, 10);
-    uint64_t dest_value = strtoull(argv[4], NULL, 10);
+    uint64_t dest_value = strtoull(argv[3], NULL, 10);
+    uint64_t max_fee = strtoull(argv[4], NULL, 10);
     uint32_t prev_vout = (uint32_t)strtoul(argv[1], NULL, 10);
     uint32_t tx_len = 0;
     uint32_t weight = 0;
     uint64_t batch;
-    size_t script_len;
+    size_t funding_len = hex_decode(argv[0], funding, sizeof funding);
+    size_t script_len = hex_decode(argv[2], outputs + 9, DEST_SCRIPT_MAX);
     unsigned i;
     int rc;
 
-    script_len = hex_decode(argv[3], outputs + 9, DEST_SCRIPT_MAX);
-    if (hex_decode(argv[0], prev_txid, sizeof prev_txid) != sizeof prev_txid || script_len == 0 ||
-        dest_value >= prev_value) {
+    if (funding_len == 0 || script_len == 0) {
         return PQSB_ERR_PARAM;
     }
     for (i = 0; i < 8; i++) {
@@ -92,8 +92,8 @@ static int cmd_spend(const uint8_t *key, uint32_t level, char **argv) {
     }
     outputs[8] = (uint8_t)script_len;
 
-    rc = pqsb_spend_begin(key, level, PQSB_NETWORK_TEST, prev_txid, prev_vout, prev_value, outputs,
-                          (uint32_t)(9 + script_len), prev_value - dest_value);
+    rc = pqsb_spend_begin(key, level, PQSB_NETWORK_TEST, funding, (uint32_t)funding_len, prev_vout, outputs,
+                          (uint32_t)(9 + script_len), max_fee);
     for (batch = 0; rc == 0 && batch < MAX_BATCHES; batch++) {
         rc = pqsb_spend_search(BATCH);
     }

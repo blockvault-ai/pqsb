@@ -1,7 +1,6 @@
 /*
- * The WASM module through its exports, exactly as the worker will call it,
- * with the resulting spend checked by an independent stack: bitcoinjs-lib
- * (parsing, txid, BIP143 digests) and tiny-secp256k1 (ECDSA).
+ * The WASM module through its raw exports, with the resulting spend checked
+ * by an independent stack (tests/spend-verifier.mjs).
  *
  * Usage: node tests/wasm_api.test.mjs build/wasm/pqsb.mjs
  */
@@ -9,8 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import * as bitcoin from 'bitcoinjs-lib';
-import * as ecc from 'tiny-secp256k1';
+import { makeFunding, spendProblems, toHex } from './spend-verifier.mjs';
 
 const LEVEL = 64;
 const NETWORK_MAINNET = 0;
@@ -18,14 +16,8 @@ const NETWORK_TEST = 1;
 const ERR_STATE = -5;
 const ERR_LEVEL = -6;
 const ERR_FEE = -8;
+const ERR_FUNDING = -11;
 const TX_MAX = 4608;
-const POSITIONS = 9;
-const PINNED = 4;
-const WITNESS_ITEMS = 51;
-const SCRIPT_LEN = 1985;
-const ECDSA_BLOCK_LEN = 15;
-const SCRIPT_TAIL_LEN = 37;
-const SIGHASH_ALL = 1;
 const PREV_VALUE = 100000n;
 const PAY_VALUE = 98000n;
 const BATCH = 8192;
@@ -40,22 +32,18 @@ function check(condition, label) {
   }
 }
 
-function toHex(bytes) {
-  return Buffer.from(bytes).toString('hex');
-}
-
 function put(module, bytes) {
-  const ptr = module._malloc(bytes.length);
-  module.HEAPU8.set(bytes, ptr);
-  return ptr;
+  const pointer = module._malloc(bytes.length);
+  module.HEAPU8.set(bytes, pointer);
+  return pointer;
 }
 
-function take(module, ptr, length) {
-  return module.HEAPU8.slice(ptr, ptr + length);
+function take(module, pointer, length) {
+  return module.HEAPU8.slice(pointer, pointer + length);
 }
 
-function readU32(module, ptr) {
-  return new DataView(module.HEAPU8.buffer).getUint32(ptr, true);
+function readU32(module, pointer) {
+  return new DataView(module.HEAPU8.buffer).getUint32(pointer, true);
 }
 
 /* One output in Bitcoin serialization: 8-byte LE value, 1-byte length, script. */
@@ -65,58 +53,6 @@ function serializeOutput(value, script) {
   out[8] = script.length;
   out.set(script, 9);
   return out;
-}
-
-/* Witness index of T for position l = 1..9: A, Sigma, B, j follow. */
-function positionBase(position) {
-  if (position > PINNED) {
-    return 1 + 5 * (POSITIONS - position);
-  }
-  return 1 + 5 * (POSITIONS - PINNED) + 6 * (PINNED - position) + 1;
-}
-
-/* scriptCode of context k: the script after the k-th OP_CODESEPARATOR. */
-function scriptCode(script, context) {
-  if (context === 0) {
-    return script;
-  }
-  return script.subarray(script.length - SCRIPT_TAIL_LEN - ECDSA_BLOCK_LEN * (POSITIONS - context));
-}
-
-function verifySignature(signature, publicKey, digest) {
-  const decoded = bitcoin.script.signature.decode(signature);
-  return decoded.hashType === SIGHASH_ALL && ecc.verify(digest, publicKey, decoded.signature, true);
-}
-
-/* All 37 ECDSA relations of the lock, recomputed outside the module. */
-function countValidSignatures(tx, value) {
-  const witness = tx.ins[0].witness;
-  const script = witness[WITNESS_ITEMS - 1];
-  const digests = [];
-  for (let context = 0; context <= POSITIONS; context += 1) {
-    digests.push(tx.hashForWitnessV0(0, scriptCode(script, context), value, SIGHASH_ALL));
-  }
-  const ordinaryKey = script.subarray(script.length - 34, script.length - 1);
-  let valid = 0;
-  if (verifySignature(witness[0], ordinaryKey, digests[POSITIONS])) {
-    valid += 1;
-  }
-  for (let position = 1; position <= POSITIONS; position += 1) {
-    const base = positionBase(position);
-    const [shortSig, keyA, opening, keyB] = witness.slice(base, base + 4);
-    const pairs = [
-      [opening, keyA, digests[position - 1]],
-      [shortSig, keyB, digests[position - 1]],
-      [opening, keyB, digests[position]],
-      [shortSig, keyA, digests[position]],
-    ];
-    for (const [signature, key, digest] of pairs) {
-      if (verifySignature(signature, key, digest)) {
-        valid += 1;
-      }
-    }
-  }
-  return valid;
 }
 
 async function main() {
@@ -131,32 +67,31 @@ async function main() {
   check(module._pqsb_selftest() === 0, 'selftest');
 
   const vaultKey = put(module, randomBytes(32));
-  const spkPtr = module._malloc(34);
-  check(module._pqsb_vault_script_pubkey(vaultKey, LEVEL, NETWORK_MAINNET, spkPtr) === ERR_LEVEL, 'level 64 refused on mainnet');
-  check(module._pqsb_vault_script_pubkey(vaultKey, LEVEL, NETWORK_TEST, spkPtr) === 0, 'vault script pubkey');
-  const scriptPubKey = take(module, spkPtr, 34);
+  const spkPointer = module._malloc(34);
+  check(module._pqsb_vault_script_pubkey(vaultKey, LEVEL, NETWORK_MAINNET, spkPointer) === ERR_LEVEL, 'level 64 refused on mainnet');
+  check(module._pqsb_vault_script_pubkey(vaultKey, LEVEL, NETWORK_TEST, spkPointer) === 0, 'vault script pubkey');
+  const scriptPubKey = take(module, spkPointer, 34);
 
-  const destination = new Uint8Array([0x00, 0x14, ...randomBytes(20)]);
-  const outputBytes = serializeOutput(PAY_VALUE, destination);
+  const payment = { scriptPubKey: new Uint8Array([0x00, 0x14, ...randomBytes(20)]), value: PAY_VALUE };
+  const outputBytes = serializeOutput(payment.value, payment.scriptPubKey);
   const outputs = put(module, outputBytes);
-  const weightPtr = module._malloc(4);
-  check(module._pqsb_estimate_spend(80, outputs, outputBytes.length, weightPtr) === 0, 'estimate');
-  check(readU32(module, weightPtr) === 4412, 'estimate at level 80 is 4,412 WU');
-  check(module._pqsb_estimate_spend(LEVEL, outputs, outputBytes.length, weightPtr) === 0, 'estimate level 64');
-  const weightBound = readU32(module, weightPtr);
+  const weightPointer = module._malloc(4);
+  check(module._pqsb_estimate_spend(80, outputs, outputBytes.length, weightPointer) === 0, 'estimate');
+  check(readU32(module, weightPointer) === 4412, 'estimate at level 80 is 4,412 WU');
+  check(module._pqsb_estimate_spend(LEVEL, outputs, outputBytes.length, weightPointer) === 0, 'estimate level 64');
+  const weightBound = readU32(module, weightPointer);
 
-  const prevTxid = randomBytes(32);
-  const prevTxidPtr = put(module, prevTxid);
-  const prevVout = 1;
+  const funding = makeFunding(scriptPubKey, PREV_VALUE);
+  const fundingPointer = put(module, funding.bytes);
   const fee = PREV_VALUE - PAY_VALUE;
-  check(
-    module._pqsb_spend_begin(vaultKey, LEVEL, NETWORK_TEST, prevTxidPtr, prevVout, PREV_VALUE, outputs, outputBytes.length, fee - 1n) === ERR_FEE,
-    'fee above the caller cap is refused',
-  );
-  check(
-    module._pqsb_spend_begin(vaultKey, LEVEL, NETWORK_TEST, prevTxidPtr, prevVout, PREV_VALUE, outputs, outputBytes.length, fee) === 0,
-    'begin',
-  );
+
+  function begin(vout, maxFee) {
+    return module._pqsb_spend_begin(vaultKey, LEVEL, NETWORK_TEST, fundingPointer, funding.bytes.length, vout, outputs, outputBytes.length, maxFee);
+  }
+
+  check(begin(funding.vout, fee - 1n) === ERR_FEE, 'fee above the caller cap is refused');
+  check(begin(2, fee) === ERR_FUNDING, 'output index beyond the funding transaction is refused');
+  check(begin(funding.vout, fee) === 0, 'begin');
 
   const started = performance.now();
   let found = 0;
@@ -167,35 +102,21 @@ async function main() {
   check(found === 1, 'search finds a spend');
   const tries = Number(module._pqsb_spend_tries());
 
-  const txPtr = module._malloc(TX_MAX);
-  const txLenPtr = module._malloc(4);
-  const txidPtr = module._malloc(32);
-  check(module._pqsb_spend_result(txPtr, TX_MAX, txLenPtr, txidPtr, weightPtr) === 0, 'result');
-  const txBytes = take(module, txPtr, readU32(module, txLenPtr));
-  const txid = toHex(take(module, txidPtr, 32));
-  const weight = readU32(module, weightPtr);
+  const txPointer = module._malloc(TX_MAX);
+  const lengthPointer = module._malloc(4);
+  const txidPointer = module._malloc(32);
+  check(module._pqsb_spend_result(txPointer, TX_MAX, lengthPointer, txidPointer, weightPointer) === 0, 'result');
+  const txBytes = take(module, txPointer, readU32(module, lengthPointer));
+  const txid = toHex(take(module, txidPointer, 32));
+  const weight = readU32(module, weightPointer);
 
   module._pqsb_spend_end();
-  check(module._pqsb_spend_result(txPtr, TX_MAX, txLenPtr, txidPtr, weightPtr) === ERR_STATE, 'no result after end');
-
-  /* Independent checks: bitcoinjs-lib parses and hashes, tiny-secp256k1 verifies. */
-  const tx = bitcoin.Transaction.fromBuffer(txBytes);
-  const witness = tx.ins[0].witness;
-  const script = witness[WITNESS_ITEMS - 1];
-  check(tx.getId() === txid, 'txid matches bitcoinjs-lib');
-  check(tx.weight() === weight, 'weight matches bitcoinjs-lib');
+  check(module._pqsb_spend_result(txPointer, TX_MAX, lengthPointer, txidPointer, weightPointer) === ERR_STATE, 'no result after end');
   check(weight <= weightBound && weight + 16 > weightBound, 'weight within the estimate');
-  check(tx.version === 2 && tx.locktime === 0 && tx.ins.length === 1, 'template');
-  check(tx.ins[0].sequence === 0xfffffffd && tx.ins[0].index === prevVout, 'input fields');
-  check(toHex(Uint8Array.from(tx.ins[0].hash).reverse()) === toHex(prevTxid), 'spends the given outpoint');
-  check(witness.length === WITNESS_ITEMS && script.length === SCRIPT_LEN, 'witness shape');
-  check(toHex(scriptPubKey) === `0020${toHex(bitcoin.crypto.sha256(script))}`, 'witness script hashes to the vault');
-  check(tx.outs.length === 2, 'payment plus nonce output');
-  check(tx.outs[0].value === PAY_VALUE && toHex(tx.outs[0].script) === toHex(destination), 'payment output untouched');
-  check(tx.outs[1].value === 0n && tx.outs[1].script.length === 34, 'nonce output shape');
-  check(tx.outs[1].script[0] === 0x6a && tx.outs[1].script[1] === 0x20, 'nonce output is OP_RETURN <32 bytes>');
-  check(countValidSignatures(tx, PREV_VALUE) === 4 * POSITIONS + 1, 'all 37 ECDSA checks');
-  check(countValidSignatures(tx, PREV_VALUE - 1n) === 0, 'no signature holds for another input value');
+
+  for (const problem of spendProblems({ txBytes, txid, weight, funding, scriptPubKey, payment })) {
+    check(false, problem);
+  }
 
   process.stdout.write(
     `wasm api level ${LEVEL}: ${tries} tries in ${seconds.toFixed(2)} s (${Math.round(tries / seconds)} tries/s), ` +

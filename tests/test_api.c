@@ -8,6 +8,7 @@
 
 #include <secp256k1.h>
 
+#include "hash.h"
 #include "keys.h"
 #include "pqsb.h"
 #include "script.h"
@@ -22,13 +23,12 @@
 #define BATCH 4096u
 #define MAX_BATCHES 1024u
 #define OUT_BUF 256
-
-static const uint8_t PREV_TXID[PQSB_TXID_LEN] = {
-    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
-    0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20,
-};
+#define FUNDING_VOUT 1u
+#define FUNDING_MAX 160
 
 static uint8_t vault_key[PQSB_VAULT_KEY_LEN];
+static uint8_t funding[FUNDING_MAX];
+static size_t funding_len;
 static uint8_t tx_a[PQSB_TX_MAX];
 static uint8_t tx_b[PQSB_TX_MAX];
 static tp_tx parsed;
@@ -56,9 +56,51 @@ static size_t payment(uint8_t *buf, uint64_t value) {
     return put_output(buf, 0, value, script, p2wpkh(script, 0x11));
 }
 
+/*
+ * A legacy funding transaction: one input, a 5,000 sat output to someone
+ * else, then `value` to `script` at index FUNDING_VOUT.
+ */
+static void make_funding(uint64_t value, const uint8_t *script, size_t script_len) {
+    static const uint8_t version[4] = {0x02, 0x00, 0x00, 0x00};
+    uint8_t other[22];
+    size_t pos = 0;
+
+    memcpy(funding, version, 4);
+    pos = 4;
+    funding[pos++] = 0x01;
+    memset(funding + pos, 0xee, 32);
+    pos += 32;
+    memset(funding + pos, 0x00, 4);
+    pos += 4;
+    funding[pos++] = 0x00;
+    memset(funding + pos, 0xff, 4);
+    pos += 4;
+    funding[pos++] = 0x02;
+    pos = put_output(funding, pos, 5000, other, p2wpkh(other, 0x99));
+    pos = put_output(funding, pos, value, script, script_len);
+    memset(funding + pos, 0x00, 4);
+    funding_len = pos + 4;
+}
+
+/* Funds the vault of this level with `value`; a level with no vault gets a dummy script. */
+static void fund_vault(uint32_t level, uint64_t value) {
+    uint8_t spk[PQSB_SCRIPT_PUBKEY_LEN];
+    if (pqsb_vault_script_pubkey(vault_key, level, PQSB_NETWORK_TEST, spk) != PQSB_OK) {
+        memset(spk, 0x44, sizeof spk);
+    }
+    make_funding(value, spk, sizeof spk);
+}
+
+static int begin_funded(uint32_t level, uint32_t network, uint32_t vout, const uint8_t *outs, size_t len,
+                        uint64_t max_fee) {
+    return pqsb_spend_begin(vault_key, level, network, funding, (uint32_t)funding_len, vout, outs,
+                            (uint32_t)len, max_fee);
+}
+
 static int begin(uint32_t level, uint32_t network, uint64_t prev_value, const uint8_t *outs, size_t len,
                  uint64_t max_fee) {
-    return pqsb_spend_begin(vault_key, level, network, PREV_TXID, 0, prev_value, outs, (uint32_t)len, max_fee);
+    fund_vault(level, prev_value);
+    return begin_funded(level, network, FUNDING_VOUT, outs, len, max_fee);
 }
 
 static void test_nonce_function(void) {
@@ -188,8 +230,27 @@ static void test_begin_refusals(void) {
     /* Levels and keys. */
     len = payment(outs, PAY_VALUE);
     CHECK(begin(64, PQSB_NETWORK_MAINNET, PREV_VALUE, outs, len, MAX_FEE) == PQSB_ERR_LEVEL);
-    CHECK(pqsb_spend_begin(NULL, 64, PQSB_NETWORK_TEST, PREV_TXID, 0, PREV_VALUE, outs, (uint32_t)len,
-                           MAX_FEE) == PQSB_ERR_PARAM);
+    CHECK(pqsb_spend_begin(NULL, 64, PQSB_NETWORK_TEST, funding, (uint32_t)funding_len, FUNDING_VOUT, outs,
+                           (uint32_t)len, MAX_FEE) == PQSB_ERR_PARAM);
+
+    /*
+     * Funding: the value signed is read from the funding transaction, and
+     * the output spent must be this vault.
+     */
+    fund_vault(64, PREV_VALUE);
+    len = payment(outs, 3000);
+    CHECK(begin_funded(64, PQSB_NETWORK_TEST, 0, outs, len, MAX_FEE) == PQSB_ERR_FUNDING);
+    len = payment(outs, PAY_VALUE);
+    CHECK(begin_funded(64, PQSB_NETWORK_TEST, 2, outs, len, MAX_FEE) == PQSB_ERR_FUNDING);
+    funding_len -= 1;
+    CHECK(begin_funded(64, PQSB_NETWORK_TEST, FUNDING_VOUT, outs, len, MAX_FEE) == PQSB_ERR_FUNDING);
+    funding_len += 2;
+    CHECK(begin_funded(64, PQSB_NETWORK_TEST, FUNDING_VOUT, outs, len, MAX_FEE) == PQSB_ERR_FUNDING);
+    CHECK(pqsb_spend_begin(vault_key, 64, PQSB_NETWORK_TEST, NULL, 0, FUNDING_VOUT, outs, (uint32_t)len,
+                           MAX_FEE) == PQSB_ERR_FUNDING);
+    /* The vault of another level of the same key is another vault. */
+    fund_vault(72, PREV_VALUE);
+    CHECK(begin_funded(64, PQSB_NETWORK_TEST, FUNDING_VOUT, outs, len, MAX_FEE) == PQSB_ERR_FUNDING);
 
     /* No refusal left a session behind. */
     CHECK(pqsb_spend_search(1) == PQSB_ERR_STATE);
@@ -233,8 +294,12 @@ static uint32_t run_spend(int through_check, uint8_t *tx, uint8_t txid[PQSB_TXID
             rc = pqsb_spend_search(BATCH);
             continue;
         }
+        /* Every counter is offered, so most are reported as not matching position 1. */
         while (rc == 0 && counter < (uint64_t)(batch + 1) * BATCH) {
             rc = pqsb_spend_check(counter);
+            if (rc == PQSB_GPU_MISMATCH) {
+                rc = 0;
+            }
             counter++;
         }
     }
@@ -272,10 +337,9 @@ static void check_spend_bytes(const uint8_t *tx, uint32_t tx_len, const uint8_t 
     CHECK(pqsb_vault_script_pubkey(vault_key, 64, PQSB_NETWORK_TEST, own) == PQSB_OK);
     CHECK(pqsb_script_pubkey(&result.script, spk) == PQSB_OK && memcmp(own, spk, sizeof own) == 0);
     CHECK(parsed.version == 2 && parsed.locktime == 0 && parsed.in[0].sequence == 0xfffffffdu);
-    CHECK(parsed.in[0].vout == 0);
-    for (i = 0; i < PQSB_TXID_LEN; i++) {
-        CHECK(parsed.in[0].txid[i] == PREV_TXID[PQSB_TXID_LEN - 1 - i]);
-    }
+    CHECK(parsed.in[0].vout == FUNDING_VOUT);
+    CHECK(pqsb_sha256d(funding, funding_len, internal) == PQSB_OK);
+    CHECK(memcmp(parsed.in[0].txid, internal, PQSB_TXID_LEN) == 0);
     CHECK(parsed.n_out == 2 && parsed.out[0].value == PAY_VALUE);
     CHECK(parsed.out[0].script.len == 22 && memcmp(parsed.out[0].script.data, outs + 9, 22) == 0);
     CHECK(parsed.out[1].value == 0 && parsed.out[1].script.len == PQSB_NONCE_SCRIPT_LEN);

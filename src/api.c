@@ -10,6 +10,8 @@
 #include <secp256k1.h>
 
 #include "constants.h"
+#include "funding.h"
+#include "gpujob.h"
 #include "hash.h"
 #include "keys.h"
 #include "release.h"
@@ -22,6 +24,8 @@
 #define APP_OUTS_MAX (PQSB_MAX_OUTS - 1)
 #define SPEND_VERSION 2u
 #define SPEND_SEQUENCE 0xfffffffdu
+#define SELFTEST_LEVEL 64u
+#define SELFTEST_VALUE 100000u
 
 typedef enum {
     PHASE_IDLE = 0,
@@ -31,6 +35,11 @@ typedef enum {
 
 typedef struct {
     session_phase phase;
+    /* GPU self-test session: fixed public keys; it can never produce a spend. */
+    int selftest;
+    /* Digest of the interval table of the last exported GPU job. */
+    int job_exported;
+    uint32_t table_digest;
     pqsb_vault_keys keys;
     pqsb_search search;
     pqsb_spend spend;
@@ -277,12 +286,49 @@ PQSB_API int pqsb_estimate_spend(uint32_t level, const uint8_t *outputs, uint32_
     return pqsb_release_weight_bound(&tx, level, weight);
 }
 
+/*
+ * Derives the keys and prepares the search for a validated template.
+ * nonce_key is NULL for a real spend: the key then comes from the system
+ * random source. On failure the session is wiped.
+ */
+static int session_start(const uint8_t *vault_key, uint32_t level, const pqsb_tx *tx,
+                         const uint8_t *nonce_key) {
+    const secp256k1_context *ctx = context();
+    int rc;
+
+    if (ctx == NULL) {
+        return PQSB_ERR_RANDOM;
+    }
+    rc = pqsb_keys_derive(ctx, vault_key, level, &g_session.keys);
+    if (rc == PQSB_OK) {
+        rc = pqsb_search_init(&g_session.search, &g_session.keys, tx);
+    }
+    if (rc == PQSB_OK) {
+        rc = pqsb_script_pubkey(&g_session.search.script, g_session.script_pubkey);
+    }
+    /* Change never returns to the vault being spent (SPEC.md 5.1). */
+    if (rc == PQSB_OK && pays_script(tx, g_session.script_pubkey)) {
+        rc = PQSB_ERR_OUTPUT;
+    }
+    if (rc == PQSB_OK && nonce_key != NULL) {
+        memcpy(g_session.nonce_key, nonce_key, sizeof g_session.nonce_key);
+    }
+    if (rc == PQSB_OK && nonce_key == NULL) {
+        rc = pqsb_random(g_session.nonce_key, sizeof g_session.nonce_key);
+    }
+    if (rc != PQSB_OK) {
+        session_wipe();
+        return rc;
+    }
+    g_session.phase = PHASE_SEARCHING;
+    return PQSB_OK;
+}
+
 PQSB_API int pqsb_spend_begin(const uint8_t *vault_key, uint32_t level, uint32_t network,
-                              const uint8_t *prev_txid, uint32_t prev_vout, uint64_t prev_value,
+                              const uint8_t *funding_tx, uint32_t funding_len, uint32_t prev_vout,
                               const uint8_t *outputs, uint32_t outputs_len, uint64_t max_fee) {
-    const secp256k1_context *ctx;
+    pqsb_funding_output funded;
     pqsb_tx tx;
-    unsigned i;
     int rc = check_vault_request(vault_key, level, network);
 
     if (rc != PQSB_OK) {
@@ -291,48 +337,190 @@ PQSB_API int pqsb_spend_begin(const uint8_t *vault_key, uint32_t level, uint32_t
     if (g_session.phase != PHASE_IDLE) {
         return PQSB_ERR_STATE;
     }
-    if (prev_txid == NULL) {
-        return PQSB_ERR_PARAM;
-    }
 
     /* Everything public is validated before any secret is derived. */
     rc = build_template(&tx, outputs, outputs_len);
     if (rc != PQSB_OK) {
         return rc;
     }
-    for (i = 0; i < PQSB_TXID_LEN; i++) {
-        tx.prev_txid[i] = prev_txid[PQSB_TXID_LEN - 1 - i];
+    rc = pqsb_funding_read(funding_tx, funding_len, prev_vout, &funded);
+    if (rc != PQSB_OK) {
+        return rc;
     }
+    memcpy(tx.prev_txid, funded.txid, sizeof tx.prev_txid);
     tx.prev_vout = prev_vout;
-    tx.prev_value = prev_value;
+    tx.prev_value = funded.value;
     rc = check_fee(&tx, level, max_fee);
     if (rc != PQSB_OK) {
         return rc;
     }
-    ctx = context();
-    if (ctx == NULL) {
-        return PQSB_ERR_RANDOM;
+
+    rc = session_start(vault_key, level, &tx, NULL);
+    if (rc != PQSB_OK) {
+        return rc;
+    }
+    /* The output being spent must be this vault: its value is what gets signed. */
+    if (funded.script_len != PQSB_SCRIPT_PUBKEY_LEN ||
+        memcmp(funded.script, g_session.script_pubkey, PQSB_SCRIPT_PUBKEY_LEN) != 0) {
+        session_wipe();
+        return PQSB_ERR_FUNDING;
+    }
+    return PQSB_OK;
+}
+
+PQSB_API int pqsb_gpu_selftest_begin(const uint8_t *outputs, uint32_t outputs_len) {
+    uint8_t vault_key[PQSB_VAULT_KEY_LEN];
+    uint8_t nonce_key[PQSB_NONCE_KEY_LEN];
+    pqsb_tx tx;
+    unsigned i;
+    int rc;
+
+    if (pqsb_selftest() != PQSB_OK) {
+        return PQSB_ERR_SELFTEST;
+    }
+    if (g_session.phase != PHASE_IDLE) {
+        return PQSB_ERR_STATE;
     }
 
-    rc = pqsb_keys_derive(ctx, vault_key, level, &g_session.keys);
+    /* Public constants: this vault is never funded and never signs. */
+    for (i = 0; i < sizeof vault_key; i++) {
+        vault_key[i] = (uint8_t)(i + 1);
+        nonce_key[i] = (uint8_t)(0xa5u ^ i);
+    }
+    rc = build_template(&tx, outputs, outputs_len);
+    if (rc != PQSB_OK) {
+        return rc;
+    }
+    /* No fee rule applies: the input value is hashed, never spent. */
+    memset(tx.prev_txid, 0x77, sizeof tx.prev_txid);
+    tx.prev_vout = 0;
+    tx.prev_value = SELFTEST_VALUE;
+    rc = session_start(vault_key, SELFTEST_LEVEL, &tx, nonce_key);
     if (rc == PQSB_OK) {
-        rc = pqsb_search_init(&g_session.search, &g_session.keys, &tx);
+        g_session.selftest = 1;
     }
-    if (rc == PQSB_OK) {
-        rc = pqsb_script_pubkey(&g_session.search.script, g_session.script_pubkey);
+    return rc;
+}
+
+static int searching(void) {
+    return g_session.phase == PHASE_SEARCHING;
+}
+
+/* Only a real session may evaluate candidates and produce a spend. */
+static int spending(void) {
+    return searching() && !g_session.selftest;
+}
+
+PQSB_API int pqsb_spend_gpu_job(uint32_t *job, uint32_t cap_words) {
+    int rc;
+    if (!searching()) {
+        return PQSB_ERR_STATE;
     }
-    /* Change never returns to the vault being spent (SPEC.md 5.1). */
-    if (rc == PQSB_OK && pays_script(&tx, g_session.script_pubkey)) {
-        rc = PQSB_ERR_OUTPUT;
+    if (job == NULL || cap_words < PQSB_GPU_JOB_WORDS) {
+        return PQSB_ERR_PARAM;
     }
-    if (rc == PQSB_OK) {
-        rc = pqsb_random(g_session.nonce_key, sizeof g_session.nonce_key);
-    }
+    rc = pqsb_gpu_job_build(&g_session.search, g_session.nonce_key, job);
     if (rc != PQSB_OK) {
         session_wipe();
         return rc;
     }
-    g_session.phase = PHASE_SEARCHING;
+    g_session.table_digest = pqsb_gpu_table_digest(job);
+    g_session.job_exported = 1;
+    return PQSB_OK;
+}
+
+/* d_1 of one counter and whether position 1 matches, as the kernel computes them. */
+static int position1(uint64_t counter, uint8_t d[32]) {
+    uint8_t nonce[PQSB_NONCE_LEN];
+    int rc = pqsb_nonce_derive(g_session.nonce_key, counter, nonce);
+    if (rc != PQSB_OK) {
+        return rc;
+    }
+    rc = pqsb_search_position1(&g_session.search, nonce, d);
+    pqsb_zeroize(nonce, sizeof nonce);
+    return rc;
+}
+
+PQSB_API int pqsb_spend_gpu_probe(uint64_t counter, uint32_t count, const uint32_t *records) {
+    uint8_t d[32];
+    uint32_t i;
+    int ok = 1;
+
+    if (!searching() || !g_session.job_exported) {
+        return PQSB_ERR_STATE;
+    }
+    if (records == NULL || count == 0 || count > PQSB_GPU_PROBE_MAX || counter < PQSB_GPU_PROBE_BASE ||
+        counter > UINT64_MAX - count) {
+        return PQSB_ERR_PARAM;
+    }
+    if (records[PQSB_GPU_PROBE_WORDS - 1] != g_session.table_digest) {
+        ok = 0;
+    }
+    for (i = 0; ok && i < count; i++) {
+        const uint32_t *record = records + (size_t)i * PQSB_GPU_PROBE_WORDS;
+        int matched = position1(counter + i, d);
+        unsigned w;
+        if (matched < 0) {
+            session_wipe();
+            return matched;
+        }
+        for (w = 0; w < 8; w++) {
+            uint32_t word = ((uint32_t)d[4 * w] << 24) | ((uint32_t)d[4 * w + 1] << 16) |
+                            ((uint32_t)d[4 * w + 2] << 8) | (uint32_t)d[4 * w + 3];
+            if (record[w] != word) {
+                ok = 0;
+            }
+        }
+        if (record[8] != (uint32_t)matched) {
+            ok = 0;
+        }
+    }
+    pqsb_zeroize(d, sizeof d);
+    if (!ok) {
+        return PQSB_ERR_GPU;
+    }
+    return PQSB_OK;
+}
+
+static int hit_listed(const uint32_t *hits, uint32_t n_hits, uint64_t counter) {
+    uint32_t i;
+    for (i = 0; i < n_hits; i++) {
+        if ((((uint64_t)hits[2 * i] << 32) | hits[2 * i + 1]) == counter) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+PQSB_API int pqsb_gpu_selftest_expect(uint64_t start, uint32_t count, const uint32_t *hits,
+                                      uint32_t n_hits) {
+    uint8_t d[32];
+    uint32_t expected = 0;
+    uint32_t i;
+    int ok = 1;
+
+    if (!searching() || !g_session.selftest) {
+        return PQSB_ERR_STATE;
+    }
+    if (count == 0 || count > PQSB_GPU_EXPECT_MAX || start > UINT64_MAX - count ||
+        (hits == NULL && n_hits != 0)) {
+        return PQSB_ERR_PARAM;
+    }
+    for (i = 0; ok && i < count; i++) {
+        int matched = position1(start + i, d);
+        if (matched < 0) {
+            session_wipe();
+            return matched;
+        }
+        if (matched) {
+            expected++;
+            ok = hit_listed(hits, n_hits, start + i);
+        }
+    }
+    /* Every expected counter is listed, and the list has no other entry. */
+    if (!ok || expected != n_hits) {
+        return PQSB_ERR_GPU;
+    }
     return PQSB_OK;
 }
 
@@ -381,7 +569,7 @@ static int try_counter(uint64_t counter) {
 
 PQSB_API int pqsb_spend_search(uint32_t count) {
     uint32_t i;
-    if (g_session.phase != PHASE_SEARCHING) {
+    if (!spending()) {
         return PQSB_ERR_STATE;
     }
     for (i = 0; i < count; i++) {
@@ -389,9 +577,10 @@ PQSB_API int pqsb_spend_search(uint32_t count) {
         g_session.next_counter++;
         if (rc < 0) {
             session_wipe();
-        }
-        if (rc != 0) {
             return rc;
+        }
+        if (rc == 1) {
+            return 1;
         }
     }
     return 0;
@@ -399,12 +588,20 @@ PQSB_API int pqsb_spend_search(uint32_t count) {
 
 PQSB_API int pqsb_spend_check(uint64_t counter) {
     int rc;
-    if (g_session.phase != PHASE_SEARCHING) {
+    if (!spending()) {
         return PQSB_ERR_STATE;
+    }
+    /* Probe counters are never candidates. */
+    if (counter >= PQSB_GPU_PROBE_BASE) {
+        return PQSB_ERR_PARAM;
     }
     rc = try_counter(counter);
     if (rc < 0) {
         session_wipe();
+        return rc;
+    }
+    if (rc == PQSB_SEARCH_MISS) {
+        return PQSB_GPU_MISMATCH;
     }
     return rc;
 }

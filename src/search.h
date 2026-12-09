@@ -71,8 +71,20 @@ int pqsb_length_window(uint8_t d, uint8_t lo[32], uint8_t hi[32]);
 /* DER(r, t) || SIGHASH_ALL; fails unless it is exactly D bytes (SPEC.md 6.4). */
 int pqsb_short_sig(const uint8_t t[32], uint8_t d, uint8_t *out);
 
-/* 1 = accepted (c filled), 0 = rejected (c wiped if it held matches), < 0 = error. */
+/* Position 1 did not match: the result of almost every try. */
+#define PQSB_SEARCH_MISS 2
+
+/*
+ * 1 = accepted (c filled), 0 = position 1 matched but the nonce was rejected
+ * later (c wiped), PQSB_SEARCH_MISS = position 1 did not match, < 0 = error.
+ */
 int pqsb_search_try(pqsb_search *s, const uint8_t nonce[PQSB_NONCE_LEN], pqsb_candidate *c);
+
+/*
+ * Only what the GPU filter computes: the challenge d_1 of this nonce, and
+ * whether position 1 matches (1 / 0, < 0 on error). Counts no try.
+ */
+int pqsb_search_position1(const pqsb_search *s, const uint8_t nonce[PQSB_NONCE_LEN], uint8_t d[32]);
 
 void pqsb_search_free(pqsb_search *s);
 

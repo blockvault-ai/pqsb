@@ -1,0 +1,127 @@
+<!doctype html>
+<!--
+  Raw throughput of the GPU filter on one device, on the fixed self-test job.
+  It separates the two things that set the search rate:
+    - the kernel: counters per second while the GPU is busy;
+    - the round trip: time lost per dispatch waiting for the result.
+  For each dispatch size it runs `depth` dispatches in flight for `ms`
+  milliseconds. With time(size) = latency + size / rate, two sizes give both.
+
+  /pqsb-core/ts/tests/gpu-rate.html?groups=64,1024,16384&ms=2000&depth=1
+  The result is shown on the page and stored in window.__pqsbBrowserTest.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>pqsb gpu rate</title>
+  </head>
+  <body>
+    <pre id="log">running…</pre>
+    <script type="module">
+      import createPqsbModule from '../../dist/pqsb.mjs';
+      import { createCore } from '../core.ts';
+      import { createGpuFilter } from '../gpu.ts';
+      import { GPU_DISPATCH } from '../kernel.ts';
+      import { samplePayment } from '../messages.ts';
+
+      const params = new URLSearchParams(location.search);
+      const sizes = (params.get('groups') ?? '64,1024,16384').split(',').map(Number);
+      const runMs = Number(params.get('ms') ?? 2000);
+      const depth = Number(params.get('depth') ?? 1);
+      const report = { done: false, userAgent: navigator.userAgent, visibility: document.visibilityState, depth, runs: [] };
+      window.__pqsbBrowserTest = report;
+
+      function show() {
+        document.getElementById('log').textContent = JSON.stringify(report, null, 2);
+      }
+
+      async function measure(filter, groups) {
+        const perDispatch = BigInt(groups * GPU_DISPATCH.countersPerGroup);
+        const inFlight = [];
+        let next = 0n;
+        let dispatches = 0;
+        const started = performance.now();
+        while (performance.now() - started < runMs) {
+          while (inFlight.length < depth) {
+            inFlight.push(filter.search(next, groups));
+            next += perDispatch;
+          }
+          await inFlight.shift();
+          dispatches += 1;
+        }
+        const elapsed = performance.now() - started;
+        await Promise.all(inFlight);
+        const counters = dispatches * groups * GPU_DISPATCH.countersPerGroup;
+        return {
+          groups,
+          dispatches,
+          msPerDispatch: Number((elapsed / dispatches).toFixed(2)),
+          millionPerSec: Number((counters / elapsed / 1000).toFixed(2)),
+        };
+      }
+
+      /* Least squares of msPerDispatch = latency + counters / rate over the runs. */
+      function fit(runs) {
+        if (runs.length < 2) {
+          return null;
+        }
+        const xs = runs.map((run) => run.groups * GPU_DISPATCH.countersPerGroup);
+        const ys = runs.map((run) => run.msPerDispatch);
+        const meanX = xs.reduce((sum, x) => sum + x, 0) / xs.length;
+        const meanY = ys.reduce((sum, y) => sum + y, 0) / ys.length;
+        let covariance = 0;
+        let variance = 0;
+        xs.forEach((x, i) => {
+          covariance += (x - meanX) * (ys[i] - meanY);
+          variance += (x - meanX) ** 2;
+        });
+        const slope = covariance / variance;
+        return {
+          latencyMs: Number((meanY - slope * meanX).toFixed(2)),
+          kernelMillionPerSec: Number((1 / slope / 1000).toFixed(2)),
+        };
+      }
+
+      async function run() {
+        const core = createCore(await createPqsbModule());
+        core.selftest();
+        /* ?change=1 adds a change output: the nonce then needs one block less to hash. */
+        const outputs = [samplePayment()];
+        if (params.get('change') === '1') {
+          outputs.push(samplePayment());
+        }
+        core.gpuSelftestBegin(outputs);
+        const lease = core.gpuJob();
+        const compileStarted = performance.now();
+        const filter = await createGpuFilter(navigator.gpu, lease.shape);
+        report.compileMs = Math.round(performance.now() - compileStarted);
+        report.shape = filter.shape;
+        const info = filter.adapterInfo ?? {};
+        report.adapter = { vendor: info.vendor, architecture: info.architecture, device: info.device, description: info.description };
+        filter.uploadJob(lease.view);
+        lease.release();
+        report.knownAnswer = await filter.knownAnswer();
+
+        for (const groups of sizes) {
+          report.runs.push(await measure(filter, groups));
+          show();
+        }
+        report.fit = fit(report.runs);
+        report.visibilityAtEnd = document.visibilityState;
+        core.spendEnd();
+        await filter.destroy();
+        report.ok = report.knownAnswer;
+      }
+
+      run()
+        .catch((error) => {
+          report.error = `${error.code ?? ''} ${error.message ?? error}`.trim();
+          report.ok = false;
+        })
+        .finally(() => {
+          report.done = true;
+          show();
+        });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,94 @@
+<!doctype html>
+<!--
+  Browser check of the worker stack: a real Web Worker, the WASM core loaded
+  inside it, WebGPU when the browser has it, and the CPU fallback otherwise.
+  Serve the repository with the Vite dev server after tools/build-wasm.sh and
+  open /pqsb-core/ts/tests/browser.html?level=64. The result is shown on the
+  page and stored in window.__pqsbBrowserTest.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>pqsb worker check</title>
+  </head>
+  <body>
+    <pre id="log">running…</pre>
+    <script type="module">
+      import { makeFunding, spendProblems } from '../../tests/spend-verifier.mjs';
+      import { createPqsbClient } from '../client.ts';
+
+      const FUNDED = 100000n;
+      const PAID = 98000n;
+      const level = Number(new URLSearchParams(location.search).get('level') ?? 64);
+      const logElement = document.getElementById('log');
+      const report = { done: false, level, userAgent: navigator.userAgent };
+      window.__pqsbBrowserTest = report;
+
+      function show() {
+        logElement.textContent = JSON.stringify(report, null, 2);
+      }
+
+      function spawn() {
+        return new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' });
+      }
+
+      function randomBytes(length) {
+        const bytes = new Uint8Array(length);
+        crypto.getRandomValues(bytes);
+        return bytes;
+      }
+
+      async function run() {
+        const client = createPqsbClient(spawn, { cpuWorkers: 4 });
+        const payment = { scriptPubKey: new Uint8Array([0x00, 0x14, ...randomBytes(20)]), value: PAID };
+
+        /* As the app does when the confirmation screen opens: compile and test the kernel for these outputs. */
+        const warmupStarted = performance.now();
+        report.selftest = await client.selftest([payment]);
+        report.warmupSeconds = Number(((performance.now() - warmupStarted) / 1000).toFixed(2));
+        show();
+
+        const vaultKey = randomBytes(32);
+        const vault = await client.createVault({ vaultKey: vaultKey.slice(), level, network: 'regtest' });
+        report.address = vault.address;
+        const funding = makeFunding(vault.scriptPubKey, FUNDED);
+        report.estimate = await client.estimateSpend(level, [payment]);
+        const started = performance.now();
+        const result = await client.spendVault(
+          { vaultKey, level, network: 'regtest', fundingTx: funding.bytes, vout: funding.vout, outputs: [payment], maxFee: FUNDED - PAID },
+          (progress) => {
+            report.progress = { tries: String(progress.tries), ratePerSec: progress.ratePerSec, backend: progress.backend };
+            show();
+          },
+        );
+        report.seconds = Number(((performance.now() - started) / 1000).toFixed(2));
+        report.callerKeyWiped = vaultKey.every((byte) => byte === 0);
+        report.backend = result.backend;
+        report.tries = String(result.tries);
+        report.txBytes = result.tx.length;
+        report.weight = result.weight;
+        report.txid = result.txid;
+        report.problems = spendProblems({
+          txBytes: result.tx,
+          txid: result.txid,
+          weight: result.weight,
+          funding,
+          scriptPubKey: vault.scriptPubKey,
+          payment,
+        });
+        report.ok = report.problems.length === 0 && report.callerKeyWiped;
+        client.dispose();
+      }
+
+      run()
+        .catch((error) => {
+          report.error = `${error.code ?? ''} ${error.message ?? error}`.trim();
+          report.ok = false;
+        })
+        .finally(() => {
+          report.done = true;
+          show();
+        });
+    </script>
+  </body>
+</html>

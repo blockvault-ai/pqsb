@@ -166,6 +166,25 @@ static int context_digest(const pqsb_search *s, const uint8_t hash_outputs[32], 
     return PQSB_OK;
 }
 
+int pqsb_search_position1(const pqsb_search *s, const uint8_t nonce[PQSB_NONCE_LEN], uint8_t d[32]) {
+    uint8_t hash_outputs[32];
+    uint8_t z0[32];
+    uint8_t z1[32];
+    pqsb_match m;
+    int matched;
+
+    if (pqsb_plan_hash_outputs(&s->plan, nonce, hash_outputs) != PQSB_OK ||
+        context_digest(s, hash_outputs, 0, z0) != PQSB_OK ||
+        context_digest(s, hash_outputs, 1, z1) != PQSB_OK) {
+        return PQSB_ERR_INTERNAL;
+    }
+    pqsb_modq_sub(d, z1, z0);
+    pqsb_modq_add(d, d, d);
+    matched = match_position(s, 0, d, &m);
+    pqsb_zeroize(&m, sizeof m);
+    return matched;
+}
+
 int pqsb_search_try(pqsb_search *s, const uint8_t nonce[PQSB_NONCE_LEN], pqsb_candidate *c) {
     uint8_t hash_outputs[32];
     uint8_t d[32];
@@ -187,9 +206,10 @@ int pqsb_search_try(pqsb_search *s, const uint8_t nonce[PQSB_NONCE_LEN], pqsb_ca
         pqsb_modq_add(d, d, d);
         if (!match_position(s, l - 1, d, &c->m[l - 1])) {
             /* Nothing secret is written before the first match. */
-            if (l > 1) {
-                pqsb_zeroize(c, sizeof *c);
+            if (l == 1) {
+                return PQSB_SEARCH_MISS;
             }
+            pqsb_zeroize(c, sizeof *c);
             return 0;
         }
         if (l == 1) {

@@ -1,0 +1,95 @@
+<!doctype html>
+<!--
+  GPU filter diagnosis on one device, step by step, on the fixed self-test
+  job: which entry point of the kernel disagrees with the core, and for
+  which counters. Use it when the worker reports GPU_FAULT on a device.
+  The result is shown on the page and stored in window.__pqsbBrowserTest.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>pqsb gpu diagnosis</title>
+  </head>
+  <body>
+    <pre id="log">running…</pre>
+    <script type="module">
+      import createPqsbModule from '../../dist/pqsb.mjs';
+      import { createCore } from '../core.ts';
+      import { counterPairs, createGpuFilter } from '../gpu.ts';
+      import { GPU_DISPATCH, GPU_LAYOUT } from '../kernel.ts';
+      import { samplePayment } from '../messages.ts';
+
+      const PROBE_BASE = 0x8000000000000000n;
+      const COUNTERS = 4096;
+      const report = { done: false, userAgent: navigator.userAgent };
+      window.__pqsbBrowserTest = report;
+
+      function show() {
+        document.getElementById('log').textContent = JSON.stringify(report, null, 2);
+      }
+
+      /* Match flags of counters [0, COUNTERS) from the probe entry point. */
+      async function probeMatches(filter) {
+        const matches = [];
+        for (let start = 0; start < COUNTERS; start += GPU_LAYOUT.probeMax) {
+          const records = await filter.probe(BigInt(start), GPU_LAYOUT.probeMax);
+          for (let i = 0; i < GPU_LAYOUT.probeMax; i += 1) {
+            if (records[i * GPU_LAYOUT.probeWords + 8] === 1) {
+              matches.push(BigInt(start + i));
+            }
+          }
+        }
+        return matches;
+      }
+
+      function difference(a, b) {
+        const other = new Set(b.map(String));
+        return a.filter((value) => !other.has(String(value))).map(Number);
+      }
+
+      async function run() {
+        const core = createCore(await createPqsbModule());
+        core.selftest();
+        core.gpuSelftestBegin([samplePayment()]);
+        const lease = core.gpuJob();
+        const filter = await createGpuFilter(navigator.gpu, lease.shape);
+        report.shape = filter.shape;
+        const info = filter.adapterInfo ?? {};
+        report.adapter = { vendor: info.vendor, architecture: info.architecture, device: info.device, description: info.description };
+        report.knownAnswer = await filter.knownAnswer();
+        filter.uploadJob(lease.view);
+        lease.release();
+
+        report.probeMatchesCore = core.gpuProbe(PROBE_BASE, GPU_LAYOUT.probeMax, await filter.probe(PROBE_BASE, GPU_LAYOUT.probeMax));
+        const expected = await probeMatches(filter);
+        report.probeHitListMatchesCore = core.gpuSelftestExpect(0n, COUNTERS, counterPairs(expected));
+        report.expectedHits = expected.map(Number);
+
+        const groups = COUNTERS / GPU_DISPATCH.countersPerGroup;
+        const outcome = await filter.search(0n, groups);
+        report.searchReported = outcome.reported;
+        report.searchHits = outcome.counters.map(Number);
+        report.searchMatchesCore = core.gpuSelftestExpect(0n, COUNTERS, counterPairs(outcome.counters));
+        report.missing = difference(expected, outcome.counters);
+        report.extra = difference(outcome.counters, expected);
+
+        const again = await filter.search(0n, groups);
+        report.searchRepeatable = String(again.counters) === String(outcome.counters);
+
+        core.spendEnd();
+        await filter.destroy();
+        report.ok = report.knownAnswer && report.probeMatchesCore && report.probeHitListMatchesCore && report.searchMatchesCore;
+      }
+
+      run()
+        .catch((error) => {
+          report.error = `${error.code ?? ''} ${error.message ?? error}`.trim();
+          report.ok = false;
+        })
+        .finally(() => {
+          report.done = true;
+          show();
+        });
+    </script>
+  </body>
+</html>

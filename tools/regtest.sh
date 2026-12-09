@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # Regtest end-to-end check against Bitcoin Core (SPEC.md 6.5, 10).
 #
-# Funds a fresh vault, spends it with pqsb_tool, then lets Bitcoin Core judge:
+# Funds a fresh vault, spends it with the given tool, then lets Bitcoin Core judge:
 #   - testmempoolaccept: standardness and policy (relay rules);
 #   - mining the spend: consensus;
 #   - a spend with the payment lowered by 1 sat must be rejected.
 #
-# Usage: BITCOIN_BIN=/path/to/bitcoin/bin PQSB_TOOL=build/release/pqsb_tool tools/regtest.sh [level]
+#   - a spend pointed at an output that is not the vault must be refused by the core.
+#
+# PQSB_TOOL is the spend command: the C tool, or the whole worker stack.
+#   BITCOIN_BIN=/path/to/bitcoin/bin PQSB_TOOL=build/release/pqsb_tool tools/regtest.sh [level]
+#   BITCOIN_BIN=... PQSB_WASM=build/wasm/pqsb.mjs PQSB_WEBGPU_NODE=<dir with webgpu> \
+#     PQSB_TOOL="node --experimental-strip-types --no-warnings tools/worker_tool.ts" tools/regtest.sh [level]
 set -euo pipefail
 
 BIN="${BITCOIN_BIN:?set BITCOIN_BIN to the Bitcoin Core bin directory}"
-TOOL="${PQSB_TOOL:?set PQSB_TOOL to the pqsb_tool binary}"
+read -r -a TOOL <<<"${PQSB_TOOL:?set PQSB_TOOL to the spend tool command}"
 LEVEL="${1:-64}"
 FUND_SATS=100000
 PAY_SATS=98000
@@ -40,7 +45,7 @@ MINER="$("${CLI[@]}" getnewaddress)"
 
 # Test-only vault key, random per run.
 IKM="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-LOCK="$("$TOOL" lock "$IKM" "$LEVEL")"
+LOCK="$("${TOOL[@]}" lock "$IKM" "$LEVEL")"
 SPK="$(awk '/^spk /{print $2}' <<<"$LOCK")"
 DESC="$("${CLI[@]}" getdescriptorinfo "raw($SPK)" | json 'd["descriptor"]')"
 ADDR="$("${CLI[@]}" deriveaddresses "$DESC" | json 'd[0]')"
@@ -51,12 +56,24 @@ VOUT="$("${CLI[@]}" getrawtransaction "$FUND" 1 | json "[o['n'] for o in d['vout
 DEST_SPK="$("${CLI[@]}" getaddressinfo "$MINER" | json 'd["scriptPubKey"]')"
 
 START=$(date +%s)
-SPEND="$("$TOOL" spend "$IKM" "$LEVEL" "$FUND" "$VOUT" "$FUND_SATS" "$DEST_SPK" "$PAY_SATS")"
+FUND_HEX="$("${CLI[@]}" getrawtransaction "$FUND")"
+MAX_FEE=$(( FUND_SATS - PAY_SATS ))
+
+# The core reads the outpoint from the funding transaction itself. Pointing it
+# at the wallet's change output, with a sane fee, must fail as "not this vault" (-11).
+OTHER=$(( VOUT ^ 1 ))
+OTHER_SATS="$("${CLI[@]}" getrawtransaction "$FUND" 1 | json "round(d['vout'][$OTHER]['value'] * 1e8)")"
+REFUSED="$("${TOOL[@]}" spend "$IKM" "$LEVEL" "$FUND_HEX" "$OTHER" "$DEST_SPK" "$(( OTHER_SATS - MAX_FEE ))" "$MAX_FEE" 2>&1 || true)"
+[[ "$REFUSED" == *"(-11)"* || "$REFUSED" == *"(FUNDING)"* ]] || { echo "FAIL: wrong funding output not refused as expected: $REFUSED"; exit 1; }
+echo "wrong funding output: refused"
+
+SPEND="$("${TOOL[@]}" spend "$IKM" "$LEVEL" "$FUND_HEX" "$VOUT" "$DEST_SPK" "$PAY_SATS" "$MAX_FEE")"
+BACKEND="$(awk '/^backend /{print $2}' <<<"$SPEND")"
 TX="$(awk '/^tx /{print $2}' <<<"$SPEND")"
 TXID="$(awk '/^txid /{print $2}' <<<"$SPEND")"
 TRIES="$(awk '/^tries /{print $2}' <<<"$SPEND")"
 WEIGHT="$(awk '/^weight /{print $2}' <<<"$SPEND")"
-echo "level $LEVEL: vault $ADDR, $TRIES tries, $(( $(date +%s) - START )) s"
+echo "level $LEVEL: vault $ADDR, $TRIES tries, $(( $(date +%s) - START )) s, backend ${BACKEND:-c}"
 
 # Our weight must be the weight Bitcoin Core computes for the same bytes.
 CORE_WEIGHT="$("${CLI[@]}" decoderawtransaction "$TX" | json 'd["weight"]')"

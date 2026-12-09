@@ -1,2 +1,4 @@
 build/
 bench/results.jsonl
+dist/pqsb.mjs
+dist/pqsb.wasm

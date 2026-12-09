@@ -49,6 +49,8 @@ target_compile_definitions(pqsb_mbedtls PUBLIC MBEDTLS_CONFIG_FILE="pqsb_mbedtls
 add_library(pqsb_core STATIC
   src/buf.c
   src/constants.c
+  src/funding.c
+  src/gpujob.c
   src/hash.c
   src/keys.c
   src/modq.c
@@ -118,6 +120,8 @@ add_executable(pqsb_tests
   tests/spendcheck.c
   tests/test_api.c
   tests/test_core.c
+  tests/test_funding.c
+  tests/test_gpujob.c
   tests/test_keys.c
   tests/test_mainnet.c
   tests/test_pool.c

@@ -41,6 +41,13 @@ extern "C" {
 /* Outputs exceed the input, or the fee is outside the allowed range. */
 #define PQSB_ERR_FEE (-8)
 #define PQSB_ERR_RANDOM (-9)
+/* The GPU filter disagreed with the core. Stop using the GPU. */
+#define PQSB_ERR_GPU (-10)
+/* Funding transaction malformed, or its output is not this vault. */
+#define PQSB_ERR_FUNDING (-11)
+
+/* pqsb_spend_check: the proposed counter does not even match position 1. */
+#define PQSB_GPU_MISMATCH 2
 
 #define PQSB_NETWORK_MAINNET 0u
 #define PQSB_NETWORK_TEST 1u
@@ -50,6 +57,14 @@ extern "C" {
 #define PQSB_TXID_LEN 32
 /* Enough for any spend this module builds. */
 #define PQSB_TX_MAX 4608
+
+/* GPU filter (SPEC.md 7): job buffer size, probe record size, probe counters. */
+#define PQSB_GPU_JOB_WORDS 5198
+#define PQSB_GPU_PROBE_WORDS 10
+#define PQSB_GPU_PROBE_MAX 64u
+#define PQSB_GPU_EXPECT_MAX 65536u
+/* Counters from here up are used only by probes, never by a search. */
+#define PQSB_GPU_PROBE_BASE 0x8000000000000000ull
 
 /* Fee rate limits of a spend, in sat/vB, on its largest possible size. */
 #define PQSB_FEE_RATE_MIN 1u
@@ -85,14 +100,16 @@ PQSB_API int pqsb_estimate_spend(uint32_t level, const uint8_t *outputs, uint32_
  * any secret is derived:
  *   - outputs: standard types only (P2PKH, P2SH, P2WPKH, P2WSH, P2TR), at
  *     or above dust, never the vault's own script;
- *   - fee = prev_value - sum(outputs): at most max_fee, and between
+ *   - fee = funded value - sum(outputs): at most max_fee, and between
  *     PQSB_FEE_RATE_MIN and PQSB_FEE_RATE_MAX sat/vB.
- * prev_txid: 32 bytes in display order (as shown by explorers).
- * The caller must pass the exact value of the funded output: a wrong value
- * yields a spend the network rejects, and the vault cannot be signed again.
+ * funding_tx: the raw transaction that funded the vault (legacy or segwit
+ * serialization). The core hashes it to the txid and reads the value of
+ * output prev_vout from it; that output must pay this vault. No txid or
+ * value is taken from the caller: a wrong value would yield a spend the
+ * network rejects, and a vault cannot be signed again.
  */
 PQSB_API int pqsb_spend_begin(const uint8_t *vault_key, uint32_t level, uint32_t network,
-                              const uint8_t *prev_txid, uint32_t prev_vout, uint64_t prev_value,
+                              const uint8_t *funding_tx, uint32_t funding_len, uint32_t prev_vout,
                               const uint8_t *outputs, uint32_t outputs_len, uint64_t max_fee);
 
 /*
@@ -103,10 +120,51 @@ PQSB_API int pqsb_spend_search(uint32_t count);
 
 /*
  * Re-evaluates one nonce counter proposed by the GPU filter, from scratch.
- * Same return values as pqsb_spend_search. Check candidates in ascending
- * counter order and stop at the first 1.
+ * 1 = a spend was found and verified; 0 = a real candidate, rejected at a
+ * later step; PQSB_GPU_MISMATCH = position 1 does not match, so the GPU
+ * proposed a wrong counter and must not be trusted further; < 0 = error.
+ * Check candidates in ascending counter order and stop at the first 1.
  */
 PQSB_API int pqsb_spend_check(uint64_t counter);
+
+/*
+ * GPU filter support. The GPU only proposes counters; these calls let the
+ * worker feed it and catch a faulty one. All need a session in progress.
+ *
+ * pqsb_spend_gpu_job: writes the job buffer (PQSB_GPU_JOB_WORDS words). It
+ * holds the nonce key and the secret interval table: upload it to the GPU
+ * straight from this memory, then wipe it.
+ */
+PQSB_API int pqsb_spend_gpu_job(uint32_t *job, uint32_t cap_words);
+
+/*
+ * Compares the kernel's probe output for `count` counters from `counter`
+ * (PQSB_GPU_PROBE_WORDS words each: d_1 as 8 words, the match flag, and in
+ * the first record the table digest) with the core's own values.
+ * counter must be at or above PQSB_GPU_PROBE_BASE. PQSB_OK or PQSB_ERR_GPU.
+ */
+PQSB_API int pqsb_spend_gpu_probe(uint64_t counter, uint32_t count, const uint32_t *records);
+
+/*
+ * Self-test session: fixed public test keys at level 64, a fixed nonce key
+ * and a fixed funding outpoint, so the kernel's hits are reproducible. It
+ * can build a job and answer probe and expect calls, and nothing else: no
+ * search, no check, no result. End it with pqsb_spend_end().
+ *
+ * outputs: the outputs of the spend that will be searched next, in the
+ * format of pqsb_spend_begin. The kernel source depends on where the nonce
+ * falls in the hashed outputs, which their sizes decide; with the same
+ * outputs the self-test runs the very kernel the spend will use.
+ */
+PQSB_API int pqsb_gpu_selftest_begin(const uint8_t *outputs, uint32_t outputs_len);
+
+/*
+ * Self-test session only: the kernel's hit list for counters
+ * [start, start + count) must be exactly the counters whose position 1
+ * matches. hits holds n_hits pairs (high word, low word), in any order.
+ */
+PQSB_API int pqsb_gpu_selftest_expect(uint64_t start, uint32_t count, const uint32_t *hits,
+                                      uint32_t n_hits);
 
 /* Nonces evaluated by this module in the current session (CPU and checks). */
 PQSB_API uint64_t pqsb_spend_tries(void);
