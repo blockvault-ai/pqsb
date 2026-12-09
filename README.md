@@ -74,6 +74,141 @@ import { loadPqsbModule } from '@blockvault-ai/pqsb/node';
 const client = createPqsbClient(() => inlinePort({ loadModule: loadPqsbModule, gpu }));
 ```
 
+## Vue 3
+
+One client per component tree; dispose it on unmount so the workers and
+their secrets are released.
+
+```ts
+// usePqsb.ts
+import { onBeforeUnmount, ref, shallowRef } from 'vue';
+import { createPqsbClient, PqsbError, type PqsbProgress, type SpendRequest } from '@blockvault-ai/pqsb';
+
+export function usePqsb() {
+  const client = createPqsbClient(
+    () => new Worker(new URL('./pqsb.worker.js', import.meta.url), { type: 'module' }),
+  );
+  const progress = shallowRef<PqsbProgress | null>(null);
+  const signing = ref(false);
+  const error = ref<string | null>(null);
+
+  async function spend(request: SpendRequest) {
+    signing.value = true;
+    error.value = null;
+    try {
+      return await client.spendVault(request, (p) => {
+        progress.value = p;
+      });
+    } catch (e: unknown) {
+      error.value = e instanceof PqsbError ? e.code : String(e);
+      throw e;
+    } finally {
+      signing.value = false;
+    }
+  }
+
+  onBeforeUnmount(() => client.dispose());
+  return { client, spend, cancel: client.cancel, progress, signing, error };
+}
+```
+
+```vue
+<script setup lang="ts">
+import { computed } from 'vue';
+import type { SpendRequest } from '@blockvault-ai/pqsb';
+import { usePqsb } from './usePqsb';
+
+const props = defineProps<{ request: () => SpendRequest }>();
+const { spend, cancel, progress, signing, error } = usePqsb();
+const rate = computed(() => ((progress.value?.ratePerSec ?? 0) / 1e6).toFixed(1));
+
+async function withdraw() {
+  const signed = await spend(props.request());
+  // persist signed.tx, then broadcast it
+}
+</script>
+
+<template>
+  <button :disabled="signing" @click="withdraw">Withdraw</button>
+  <button v-if="signing" @click="cancel">Cancel</button>
+  <p v-if="signing">{{ progress?.backend }} · {{ rate }} M tries/s</p>
+  <p v-if="error">{{ error }}</p>
+</template>
+```
+
+## React
+
+Create the client inside an effect (StrictMode mounts twice; each mount gets
+its own client and the cleanup disposes it).
+
+```tsx
+// usePqsb.ts
+import { useEffect, useRef, useState } from 'react';
+import { createPqsbClient, PqsbError, type PqsbClient, type PqsbProgress, type SpendRequest } from '@blockvault-ai/pqsb';
+
+export function usePqsb() {
+  const client = useRef<PqsbClient | null>(null);
+  const [progress, setProgress] = useState<PqsbProgress | null>(null);
+  const [signing, setSigning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const created = createPqsbClient(
+      () => new Worker(new URL('./pqsb.worker.js', import.meta.url), { type: 'module' }),
+    );
+    client.current = created;
+    return () => {
+      created.dispose();
+      client.current = null;
+    };
+  }, []);
+
+  async function spend(request: SpendRequest) {
+    if (client.current === null) throw new Error('pqsb client not ready');
+    setSigning(true);
+    setError(null);
+    try {
+      return await client.current.spendVault(request, setProgress);
+    } catch (e: unknown) {
+      setError(e instanceof PqsbError ? e.code : String(e));
+      throw e;
+    } finally {
+      setSigning(false);
+    }
+  }
+
+  function cancel() {
+    void client.current?.cancel();
+  }
+
+  return { spend, cancel, progress, signing, error };
+}
+```
+
+```tsx
+export function Withdraw({ request }: { request: () => SpendRequest }) {
+  const { spend, cancel, progress, signing, error } = usePqsb();
+
+  async function withdraw() {
+    const signed = await spend(request());
+    // persist signed.tx, then broadcast it
+  }
+
+  return (
+    <>
+      <button disabled={signing} onClick={withdraw}>Withdraw</button>
+      {signing && <button onClick={cancel}>Cancel</button>}
+      {signing && <p>{progress?.backend} · {((progress?.ratePerSec ?? 0) / 1e6).toFixed(1)} M tries/s</p>}
+      {error && <p>{error}</p>}
+    </>
+  );
+}
+```
+
+Both need the one-line `pqsb.worker.js` from [Browser](#browser), and with
+Vite the `optimizeDeps.exclude` entry. Pass `request` as a function that
+derives the vault key on click: every call wipes the key it gets.
+
 ## Use
 
 ```js
@@ -121,10 +256,54 @@ that funded the vault; the core reads the txid and value from it. Errors are
 | **80** | **2^27.46** | **mainnet default** |
 | 88 | 2^35.46 | mainnet, desktop-class GPU |
 
-Measured at level 80 with one P2WPKH payment (SPEC.md 11): Galaxy S25 Ultra
-72 M tries/s, spends 0.85–7.25 s (mean 4.0 s); desktop RTX 40 984 M tries/s,
-spends 0.13–0.82 s. CPU only: ~0.4 M tries/s per worker, minutes at level 80.
-Spend size: 4,889 WU / 1,223 vB (2,686-byte script, 45 witness items).
+Spend size at every level: about 4,889 WU / 1,223 vB with one P2WPKH payment
+(2,686-byte script, 45 witness items).
+
+## Benchmarks
+
+Level 80, one P2WPKH payment, regtest vaults; every spend verified with
+`bitcoinjs-lib` (SPEC.md 11). Measured 2026-12-09.
+
+| Device | Backend | Search rate | Warm-up | Spend time, level 80 |
+|---|---|---|---|---|
+| Galaxy S25 Ultra (Adreno 8xx), Chrome 158, Android | WebGPU | 72 M tries/s (74–76 M with change) | 0.1–0.6 s | 8 spends: 0.85–7.25 s, mean 4.0 s |
+| Desktop RTX 40 (D3D12), Chromium | WebGPU | 984 M tries/s | 9.6 s (shader compile) | 6 spends: 0.13–0.82 s |
+| Desktop x86-64, Node 22 / Chromium | WASM (CPU), 1 worker | ~0.39 M tries/s | — | ~8 min expected |
+
+Expected time = expected tries / rate (CPU workers race independently, so
+N workers divide the expected time by about N):
+
+| Level | S25 Ultra, WebGPU | RTX 40, WebGPU | CPU, 4 workers |
+|---|---|---|---|
+| 64 (regtest) | < 0.1 s | < 0.1 s | < 0.1 s |
+| 72 (regtest) | < 0.1 s | < 0.1 s (57–67 ms measured end to end) | ~0.5 s |
+| **80** | **~2.6 s** | **~0.19 s** | **~2 min** |
+| 88 | ~11 min, 15–25 min once throttled | ~48 s | ~8.5 h |
+
+- Search time has high variance: it is geometric in the number of tries
+  (1 spend in 20 needs about 3× the mean).
+- Phones throttle: the S25 Ultra drops its GPU clock from 1,200 to 832 MHz
+  after about a minute of full load. Level 80 finishes before that; level 88
+  does not, and was not run on the phone.
+- The desktop warm-up is the browser compiling the kernel for the spend's
+  output shape; call `selftest(outputs)` while the user confirms to hide it.
+- Not measured yet: iOS / Safari, low-end and mid-range Android GPUs (Mali,
+  older Adreno), Apple Silicon. Results are welcome as issues.
+
+### Run it yourself
+
+[`examples/benchmark`](examples/benchmark) is a Vite page that signs spends
+with the published package and prints rate and times:
+
+```sh
+cd examples/benchmark && npm install && npm run dev
+# http://localhost:5173/?backend=gpu&level=80&spends=5
+# http://localhost:5173/?backend=cpu&level=72&spends=5&workers=8
+```
+
+Phones: WebGPU needs a secure context, so open it as `localhost` through a
+USB/Wi-Fi debugging tunnel (`adb reverse tcp:5173 tcp:5173`) or serve it over
+HTTPS. The report is also left in `window.__pqsbReport`.
 
 ## Build from source
 

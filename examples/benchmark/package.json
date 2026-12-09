@@ -1,0 +1,17 @@
+{
+  "name": "pqsb-benchmark",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "@blockvault-ai/pqsb": "^0.1.0",
+    "bitcoinjs-lib": "^7.0.0"
+  },
+  "devDependencies": {
+    "vite": "^7.3.0"
+  }
+}
