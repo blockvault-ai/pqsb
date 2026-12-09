@@ -88,6 +88,9 @@ endif()
 # WASM module loaded by the worker: build/wasm/pqsb.mjs + pqsb.wasm
 # ---------------------------------------------------------------------------
 if(EMSCRIPTEN)
+  # Tests run under node; the app's dist/ is built for web and worker only, so
+  # the bundler never sees the node branch of the loader.
+  set(PQSB_WASM_ENVIRONMENT "web,worker,node" CACHE STRING "Emscripten ENVIRONMENT of the WASM module")
   add_executable(pqsb_wasm $<TARGET_OBJECTS:pqsb_api>)
   target_link_libraries(pqsb_wasm PRIVATE pqsb_core)
   set_target_properties(pqsb_wasm PROPERTIES LINKER_LANGUAGE C OUTPUT_NAME pqsb SUFFIX ".mjs")
@@ -96,7 +99,7 @@ if(EMSCRIPTEN)
     -sMODULARIZE=1
     -sEXPORT_ES6=1
     -sEXPORT_NAME=createPqsbModule
-    -sENVIRONMENT=web,worker,node
+    -sENVIRONMENT=${PQSB_WASM_ENVIRONMENT}
     -sEXPORTED_FUNCTIONS=_malloc,_free
     -sEXPORTED_RUNTIME_METHODS=HEAPU8
     -sWASM_BIGINT=1

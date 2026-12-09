@@ -34,6 +34,8 @@ import { PqsbError } from './messages.ts';
 export interface PqsbPort {
   postMessage(message: PqsbRequest): void;
   onmessage: ((event: { data: PqsbResponse }) => void) | null;
+  /** A worker that fails to load or throws: every pending request is rejected. */
+  onerror?: ((event: unknown) => void) | null;
   terminate(): void;
 }
 
@@ -106,7 +108,15 @@ function openChannel(port: PqsbPort) {
     entry.resolve(response.result);
   }
 
+  function onError(): void {
+    for (const entry of pending.values()) {
+      entry.reject(new PqsbError('INTERNAL', 'worker failed'));
+    }
+    pending.clear();
+  }
+
   port.onmessage = onMessage;
+  port.onerror = onError;
 
   function request(body: RequestBody, onProgress?: ProgressListener): Promise<PqsbResult> {
     const id = nextId;
@@ -119,6 +129,7 @@ function openChannel(port: PqsbPort) {
 
   function close(): void {
     port.onmessage = null;
+    port.onerror = null;
     port.terminate();
     for (const entry of pending.values()) {
       entry.reject(new PqsbError('CANCELLED', 'worker terminated'));
