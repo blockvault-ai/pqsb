@@ -1,7 +1,7 @@
 /*
- * Pool, pin and arrangement rules against the paper's published figures
- * (SPEC.md 6.2, 6.3): acceptance rates over random position matches, a
- * brute-force count as reference, and the exact length windows of T.
+ * Layout, tag and arrangement rules (SPEC.md 4.2, 6.2, 6.3) against the
+ * upstream Python's own results on 2,000 random draws, a brute-force count
+ * over every order and aim as reference, and the exact length windows of T.
  */
 #include <stdio.h>
 #include <string.h>
@@ -14,145 +14,189 @@
 #include "test.h"
 #include "u256.h"
 
-#define SAMPLES 200000u
-#define BRUTE_SAMPLES 300u
+/* The vector counts arrangements up to this cap plus one. */
+#define VECTOR_CAP 6u
+#define BRUTE_DRAWS 3u
 
-static uint64_t rng_state = 0x9e3779b97f4a7c15u;
+typedef struct {
+    uint8_t entry[PQSB_H];
+    uint8_t tag[PQSB_GROUPS];
+    uint8_t number[PQSB_H];
+    uint8_t left;
+} draw;
 
-/* xorshift64*: fixed seed, so the test is deterministic. */
-static uint32_t rng_next(void) {
-    rng_state ^= rng_state >> 12;
-    rng_state ^= rng_state << 25;
-    rng_state ^= rng_state >> 27;
-    return (uint32_t)((rng_state * 0x2545f4914f6cdd1du) >> 32);
-}
+static const draw DRAWS[] = {
+#include "vectors/tags_pool.inc"
+};
 
-static uint8_t rng_entry(void) {
-    uint32_t v;
-    do {
-        v = rng_next() & 0x7fu;
-    } while (v >= PQSB_N);
-    return (uint8_t)v;
-}
+#define DRAW_COUNT (sizeof DRAWS / sizeof DRAWS[0])
 
-static int distinct(const uint8_t e[PQSB_H]) {
-    unsigned a, b;
-    for (a = 0; a < PQSB_H; a++) {
-        for (b = a + 1; b < PQSB_H; b++) {
-            if (e[a] == e[b]) {
-                return 0;
+/* The event table of pool.c against the schedule and joins it stands for, read as upstream's events() does. */
+static void test_layout_table(void) {
+    static const char schedule[] = "AllBlCllllf";
+    static const char joins[] = "422";
+    uint8_t stack_group[16];
+    uint8_t stack_copy[16];
+    unsigned depth = 0;
+    unsigned position = 0;
+    unsigned i;
+
+    CHECK(sizeof schedule - 1 == PQSB_EVENT_COUNT && sizeof joins - 1 == PQSB_GROUPS);
+    for (i = 0; i < PQSB_EVENT_COUNT; i++) {
+        const pqsb_event *ev = &PQSB_EVENTS[i];
+        char c = schedule[i];
+        if (c >= 'A' && c <= 'C') {
+            unsigned group = (unsigned)(c - 'A');
+            unsigned size = 3;
+            unsigned j;
+            if (joins[group] == '2') {
+                size = 2;
             }
-        }
-    }
-    return 1;
-}
-
-/* Reference: plain list simulation of one forger tuple, written independently of pool.c. */
-static int brute_tuple(const uint8_t t[PQSB_C], const uint8_t pin[PQSB_C]) {
-    uint8_t list[PQSB_N];
-    unsigned size = PQSB_N;
-    unsigned i, k, pos;
-    for (k = 0; k < PQSB_N; k++) {
-        list[k] = (uint8_t)k;
-    }
-    for (i = 0; i < PQSB_C; i++) {
-        int tagged = 0;
-        for (pos = 0; pos < size && list[pos] != t[i]; pos++) {
-        }
-        if (pos == size) {
-            return 0;
-        }
-        for (k = pos; k + 1 < size; k++) {
-            list[k] = list[k + 1];
-        }
-        size--;
-        pos += i;
-        if (pos >= size) {
-            return 0;
-        }
-        for (k = 0; k < PQSB_C; k++) {
-            tagged |= pin[k] == list[pos];
-        }
-        if (!tagged) {
-            return 0;
-        }
-        for (k = pos; k + 1 < size; k++) {
-            list[k] = list[k + 1];
-        }
-        size--;
-    }
-    return 1;
-}
-
-static unsigned brute_count(const uint8_t e[PQSB_H], const uint8_t pin[PQSB_C]) {
-    uint8_t t[PQSB_C];
-    unsigned a, b, c, d;
-    unsigned count = 0;
-    for (a = 0; a < PQSB_H; a++) {
-        for (b = 0; b < PQSB_H; b++) {
-            for (c = 0; c < PQSB_H; c++) {
-                for (d = 0; d < PQSB_H; d++) {
-                    if (a == b || a == c || a == d || b == c || b == d || c == d) {
-                        continue;
-                    }
-                    t[0] = e[a];
-                    t[1] = e[b];
-                    t[2] = e[c];
-                    t[3] = e[d];
-                    count += (unsigned)brute_tuple(t, pin);
-                }
+            CHECK(PQSB_GROUP_SIZE[group] == size);
+            for (j = 0; j < size; j++) {
+                stack_group[depth] = (uint8_t)group;
+                stack_copy[depth] = (uint8_t)j;
+                depth++;
             }
+            CHECK(ev->type == PQSB_EVENT_TAG && ev->group == group && ev->above == depth);
+        } else if (c == 'l') {
+            CHECK(depth > 0);
+            depth--;
+            CHECK(ev->type == PQSB_EVENT_LOOKUP && ev->group == stack_group[depth] &&
+                  ev->copy == stack_copy[depth] && ev->above == depth && ev->position == position);
+            CHECK(PQSB_GROUP_POSITION[stack_group[depth]][stack_copy[depth]] == position);
+            position++;
+        } else {
+            CHECK(c == 'f' && ev->type == PQSB_EVENT_FREE && ev->above == depth && ev->position == position);
+            position++;
         }
     }
-    return count;
+    CHECK(depth == 0 && position == PQSB_H);
+}
+
+typedef struct {
+    const uint8_t *entry;
+    const uint8_t *tag;
+    uint8_t order[PQSB_H];
+    unsigned accepted;
+} brute;
+
+static const uint8_t AIMS[6][PQSB_GROUPS] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+
+/* Every order of the openings from position `filled` on, each with every aim of the tags. */
+static void brute_orders(brute *b, unsigned filled, unsigned used) {
+    unsigned a;
+    if (filled == PQSB_H) {
+        unsigned aim;
+        for (aim = 0; aim < 6; aim++) {
+            uint8_t tag[PQSB_GROUPS];
+            uint8_t number[PQSB_H];
+            unsigned g;
+            for (g = 0; g < PQSB_GROUPS; g++) {
+                tag[g] = b->tag[AIMS[aim][g]];
+            }
+            b->accepted += (unsigned)pqsb_pool_run(b->order, tag, number);
+        }
+        return;
+    }
+    for (a = 0; a < PQSB_H; a++) {
+        if ((used >> a) & 1u) {
+            continue;
+        }
+        b->order[filled] = b->entry[a];
+        brute_orders(b, filled + 1, used | (1u << a));
+    }
+}
+
+static unsigned brute_count(const uint8_t entry[PQSB_H], const uint8_t tag[PQSB_GROUPS]) {
+    brute b;
+    b.entry = entry;
+    b.tag = tag;
+    b.accepted = 0;
+    brute_orders(&b, 0, 0);
+    return b.accepted;
+}
+
+static void test_upstream_draws(void) {
+    unsigned histogram[VECTOR_CAP + 2] = {0};
+    unsigned brute_done = 0;
+    size_t i;
+
+    for (i = 0; i < DRAW_COUNT; i++) {
+        const draw *d = &DRAWS[i];
+        uint8_t tag[PQSB_GROUPS];
+        uint8_t number[PQSB_H];
+        uint8_t again[PQSB_H];
+        unsigned left;
+        int solved = pqsb_pool_solve(d->entry, tag, number);
+
+        CHECK(d->left <= VECTOR_CAP + 1);
+        histogram[d->left]++;
+        CHECK(solved == (d->left != 0));
+        if (!solved || d->left == 0) {
+            continue;
+        }
+        /* The same tags as the upstream signer picks, and the same witness numbers. */
+        CHECK(memcmp(tag, d->tag, sizeof tag) == 0);
+        CHECK(memcmp(number, d->number, sizeof number) == 0);
+        CHECK(pqsb_pool_run(d->entry, tag, again) == 1 && memcmp(again, number, sizeof number) == 0);
+
+        left = pqsb_pool_arrangements(d->entry, tag, VECTOR_CAP);
+        CHECK(left == d->left);
+        CHECK(pqsb_pool_arrangements(d->entry, tag, PQSB_CAP) == (left > PQSB_CAP ? PQSB_CAP + 1 : left));
+        if (brute_done < BRUTE_DRAWS && left <= VECTOR_CAP) {
+            CHECK(brute_count(d->entry, tag) == left);
+            brute_done++;
+        }
+    }
+    CHECK(brute_done == BRUTE_DRAWS);
+
+    /* Upstream counts 32.7% of 60,000 draws with one arrangement; 2,000 draws are within 4 sigma of it. */
+    printf("pool rules: %zu upstream draws reproduced; no tags %.3f, kept at cap %u %.3f (upstream 0.488, 0.327)\n",
+           DRAW_COUNT, (double)histogram[0] / (double)DRAW_COUNT, (unsigned)PQSB_CAP,
+           (double)histogram[1] / (double)DRAW_COUNT);
+    CHECK(histogram[1] > DRAW_COUNT * 285 / 1000 && histogram[1] < DRAW_COUNT * 369 / 1000);
+}
+
+/* What the script refuses: a tag aimed elsewhere, an entry used twice, two openings exchanged in a group. */
+static void test_refused_picks(void) {
+    size_t i;
+    for (i = 0; i < DRAW_COUNT; i++) {
+        const draw *d = &DRAWS[i];
+        uint8_t entry[PQSB_H];
+        uint8_t tag[PQSB_GROUPS];
+        uint8_t number[PQSB_H];
+        if (d->left != 1) {
+            continue;
+        }
+        CHECK(pqsb_pool_run(d->entry, d->tag, number) == 1);
+
+        memcpy(tag, d->tag, sizeof tag);
+        tag[0] = d->tag[1];
+        tag[1] = d->tag[0];
+        CHECK(pqsb_pool_run(d->entry, tag, number) == 0);
+
+        /* The tag of a position's own opening: the position then finds its commitment gone. */
+        memcpy(tag, d->tag, sizeof tag);
+        tag[2] = d->entry[7];
+        CHECK(pqsb_pool_run(d->entry, tag, number) == 0);
+
+        memcpy(entry, d->entry, sizeof entry);
+        entry[3] = d->entry[4];
+        CHECK(pqsb_pool_run(entry, d->tag, number) == 0);
+
+        /* One arrangement left: exchanging the two openings of group C is not one. */
+        memcpy(entry, d->entry, sizeof entry);
+        entry[3] = d->entry[4];
+        entry[4] = d->entry[3];
+        CHECK(pqsb_pool_run(entry, d->tag, number) == 0);
+    }
 }
 
 void test_pool_rules(void) {
-    uint8_t e[PQSB_H];
-    uint8_t depth[PQSB_H];
-    uint8_t pin[PQSB_C];
-    unsigned n_distinct = 0;
-    unsigned n_feasible = 0;
-    unsigned n_single = 0;
-    unsigned n_brute = 0;
-    unsigned i, l;
-    double r_distinct, r_feasible, r_single;
-
-    for (i = 0; i < SAMPLES; i++) {
-        unsigned x;
-        for (l = 0; l < PQSB_H; l++) {
-            e[l] = rng_entry();
-        }
-        if (!distinct(e)) {
-            continue;
-        }
-        n_distinct++;
-        if (!pqsb_pool_honest(e, depth, pin)) {
-            continue;
-        }
-        n_feasible++;
-        x = pqsb_pool_pinned_tuples(e, pin);
-        /* The honest tuple always counts. */
-        CHECK(x >= 1);
-        if (n_brute < BRUTE_SAMPLES) {
-            CHECK(x == brute_count(e, pin));
-            n_brute++;
-        }
-        n_single += x == 1;
-    }
-
-    r_distinct = (double)n_distinct / SAMPLES;
-    r_feasible = (double)n_feasible / n_distinct;
-    r_single = (double)n_single / n_feasible;
-    printf("pool rules: distinct %.4f (exact 0.6233), feasible %.4f (paper W: 0.6080), "
-           "120 arrangements %.4f (paper f ~ 0.95)\n",
-           r_distinct, r_feasible, r_single);
-
-    /* Exact values: prod(1 - i/79) and W / (79 P 9). Bounds are > 5 sigma wide. */
-    CHECK(r_distinct > 0.6170 && r_distinct < 0.6295);
-    CHECK(r_feasible > 0.6000 && r_feasible < 0.6160);
-    /* The paper only sampled f: 0.95 (0.952 in its docs). */
-    CHECK(r_single > 0.940 && r_single < 0.962);
+    test_layout_table();
+    test_upstream_draws();
+    test_refused_picks();
 }
 
 void test_length_windows(void) {

@@ -24,7 +24,7 @@ import { PqsbError } from './messages.ts';
 /** Offsets in u32 words; they mirror src/gpujob.h and include/pqsb.h. */
 export const GPU_LAYOUT = {
   version: 1,
-  intervals: 316,
+  intervals: 452,
   nonceKey: 2,
   outputs: 10,
   z0: 54,
@@ -34,7 +34,7 @@ export const GPU_LAYOUT = {
   hashInsert: 9,
   hashTail: 12,
   tailWords: 32,
-  jobWords: 5198,
+  jobWords: 7374,
   probeWords: 10,
   probeMax: 64,
 } as const;
@@ -293,26 +293,26 @@ function hashSource(name: string, base: number, shape: HashShape): string {
   const firstWord = shape.insert >> 2;
   const shift = (shape.insert & 3) * 8;
   const words: string[] = [];
-  for (let j = 0; j < 16 * shape.blocks; j += 1) {
+  for (let j = 0; j < GPU_LAYOUT.tailWords; j += 1) {
     words.push(tailWord(`job[${base + GPU_LAYOUT.hashTail + j}]`, j - firstWord, shift));
   }
-  const lines = [
+  /*
+   * The second block is compressed under a condition read from the job, so
+   * the compiler cannot fold it: true for a two-block shape, false for a
+   * one-block shape, where the branch never runs. Either way it splits the
+   * chain of additions. With seven compressions depending on each other in
+   * a straight line, the Adreno 8xx shader compiler overflows its stack and
+   * takes the browser's GPU process down with it; with this branch in every
+   * hash no shape has more than two in a row.
+   */
+  const outer = [...indexed('st', 0, 8), literal(0x80000000), '0u', '0u', '0u', '0u', '0u', '0u', '256u'].join(', ');
+  return [
     `fn ${name}(v: array<u32, 8>) -> array<u32, 8> {`,
     `  var st = compress(array<u32, 8>(${indexed('job', base, 8).join(', ')}), array<u32, 16>(${words.slice(0, 16).join(', ')}));`,
-  ];
-  if (shape.blocks === 2) {
-    /*
-     * The condition is always true for this shape, but it is read from the
-     * job, so the compiler cannot fold it. It splits the chain of additions:
-     * with seven compressions depending on each other in a straight line,
-     * the Adreno 8xx shader compiler overflows its stack and takes the
-     * browser's GPU process down with it.
-     */
-    lines.push(`  if (job[${base + GPU_LAYOUT.hashBlocks}] == 2u) { st = compress(st, array<u32, 16>(${words.slice(16).join(', ')})); }`);
-  }
-  const outer = [...indexed('st', 0, 8), literal(0x80000000), '0u', '0u', '0u', '0u', '0u', '0u', '256u'].join(', ');
-  lines.push(`  return compress(IV_W, array<u32, 16>(${outer}));`, '}');
-  return lines.join('\n');
+    `  if (job[${base + GPU_LAYOUT.hashBlocks}] == 2u) { st = compress(st, array<u32, 16>(${words.slice(16).join(', ')})); }`,
+    `  return compress(IV_W, array<u32, 16>(${outer}));`,
+    '}',
+  ].join('\n');
 }
 
 function entryPointsSource(): string {

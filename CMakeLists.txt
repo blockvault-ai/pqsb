@@ -112,8 +112,10 @@ endif()
 enable_testing()
 file(READ tests/vectors/pins88_spend.hex PINS88_SPEND_HEX)
 file(READ tests/vectors/pins88_funding.hex PINS88_FUNDING_HEX)
+file(READ tests/vectors/tags_spend.hex TAGS_SPEND_HEX)
 string(STRIP "${PINS88_SPEND_HEX}" PINS88_SPEND_HEX)
 string(STRIP "${PINS88_FUNDING_HEX}" PINS88_FUNDING_HEX)
+string(STRIP "${TAGS_SPEND_HEX}" TAGS_SPEND_HEX)
 configure_file(tests/vectors.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/vectors.h @ONLY)
 
 add_executable(pqsb_tests
@@ -126,6 +128,7 @@ add_executable(pqsb_tests
   tests/test_mainnet.c
   tests/test_pool.c
   tests/test_search.c
+  tests/test_upstream.c
   tests/txparse.c
 )
 target_link_libraries(pqsb_tests PRIVATE pqsb_api)

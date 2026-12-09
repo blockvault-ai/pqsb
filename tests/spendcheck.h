@@ -1,6 +1,6 @@
 /*
  * Independent structural + ECDSA check of a serialized PQSB-segwit spend,
- * shared by the mainnet vector and our own spends. It reads only the
+ * shared by the upstream vector and our own spends. It reads only the
  * parsed transaction: script from the witness, digests from BIP143.
  */
 #ifndef PQSB_SPENDCHECK_H
@@ -19,7 +19,10 @@ typedef struct {
     uint8_t ordinary_pubkey[PQSB_PUBKEY_LEN];
 } spendcheck_result;
 
-/* Returns the number of passing ECDSA checks: 4 * H + 1 = 37 for a valid spend. */
+/* The parsed spend of input 0 as the core's transaction, with the value it spends. */
+void spendcheck_load_tx(const tp_tx *spend, uint64_t prev_value, pqsb_tx *tx);
+
+/* Returns the number of passing ECDSA checks: 4 * H + 1 = 33 for a valid spend. */
 unsigned spendcheck_run(const tp_tx *spend, uint64_t prev_value, const uint8_t lengths[PQSB_H],
                         spendcheck_result *r);
 

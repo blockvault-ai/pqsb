@@ -17,7 +17,8 @@
 #include "tx.h"
 
 #define PQSB_SIGNED_VALUES (2 * PQSB_N)
-#define PQSB_WITNESS_ITEMS (1 + 5 * (PQSB_H - PQSB_C) + 6 * PQSB_C + 1)
+/* The ordinary signature, a tag for each group, five items for each position, the script. */
+#define PQSB_WITNESS_ITEMS (1 + PQSB_GROUPS + 5 * PQSB_H + 1)
 #define PQSB_SIG_MAX 73
 
 typedef struct {
@@ -28,11 +29,12 @@ typedef struct {
 
 typedef struct {
     uint8_t nonce[PQSB_NONCE_LEN];
-    /* z_0..z_9 reduced mod q */
+    /* z_0..z_8 reduced mod q */
     uint8_t z[PQSB_H + 1][32];
     pqsb_match m[PQSB_H];
-    uint8_t depth[PQSB_H];
-    uint8_t pin[PQSB_C];
+    /* Witness number of each position, and the commitment each group's tag opens. */
+    uint8_t number[PQSB_H];
+    uint8_t tag[PQSB_GROUPS];
 } pqsb_candidate;
 
 typedef struct {
@@ -40,7 +42,8 @@ typedef struct {
     uint64_t pos1;
     uint64_t all_positions;
     uint64_t distinct;
-    uint64_t pool;
+    /* Tags fit the matched entries. */
+    uint64_t tagged;
     uint64_t accepted;
 } pqsb_search_stats;
 
@@ -99,8 +102,8 @@ typedef struct {
     uint8_t a[PQSB_H][PQSB_PUBKEY_LEN];
     uint8_t b[PQSB_H][PQSB_PUBKEY_LEN];
     uint8_t sigma[PQSB_H][PQSB_OPENING_LEN];
-    uint8_t tag[PQSB_C][PQSB_TAG_LEN];
-    uint8_t depth[PQSB_H];
+    uint8_t tag[PQSB_GROUPS][PQSB_TAG_LEN];
+    uint8_t number[PQSB_H];
 } pqsb_spend;
 
 /*

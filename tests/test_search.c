@@ -115,10 +115,10 @@ void test_search_level64(void) {
             found = 1;
         }
     }
-    printf("search level %u: %llu tries, pos1 %llu, all %llu, distinct %llu, pool %llu, accepted %llu\n",
+    printf("search level %u: %llu tries, pos1 %llu, all %llu, distinct %llu, tagged %llu, accepted %llu\n",
            LEVEL, (unsigned long long)search.stats.tries, (unsigned long long)search.stats.pos1,
            (unsigned long long)search.stats.all_positions, (unsigned long long)search.stats.distinct,
-           (unsigned long long)search.stats.pool, (unsigned long long)search.stats.accepted);
+           (unsigned long long)search.stats.tagged, (unsigned long long)search.stats.accepted);
     CHECK(found);
     if (!found) {
         pqsb_search_free(&search);
@@ -142,26 +142,28 @@ void test_search_level64(void) {
     CHECK(pqsb_script_pubkey(&result.script, spk_parsed) == PQSB_OK);
     CHECK(memcmp(spk_keys, spk_parsed, 34) == 0);
 
-    /* The interpreter accepts it; tampering with a depth, a T or the payment fails. */
+    /* The interpreter accepts it; tampering with a number, a T or the payment fails. */
     CHECK(pqsb_verify_spend(ctx, &spend.tx, items, n_items, spk_keys) == PQSB_OK);
     {
+        /* T of the last position is the first item above the tags. */
+        const size_t last_t = 1 + PQSB_GROUPS;
         pqsb_item bad[PQSB_WITNESS_ITEMS];
-        uint8_t other_depth = 5;
+        uint8_t other_number = 5;
         uint8_t t_copy[PQSB_D_REST];
         pqsb_tx tx = spend.tx;
 
         memcpy(bad, items, sizeof bad);
         if (items[n_items - 2].len == 1) {
-            other_depth = (uint8_t)(items[n_items - 2].data[0] + 1);
+            other_number = (uint8_t)(items[n_items - 2].data[0] + 1);
         }
-        bad[n_items - 2].data = &other_depth;
+        bad[n_items - 2].data = &other_number;
         bad[n_items - 2].len = 1;
         CHECK(pqsb_verify_spend(ctx, &spend.tx, bad, n_items, spk_keys) != PQSB_OK);
 
         memcpy(bad, items, sizeof bad);
-        memcpy(t_copy, items[1].data, items[1].len);
-        t_copy[items[1].len - 2] ^= 0x01;
-        bad[1].data = t_copy;
+        memcpy(t_copy, items[last_t].data, items[last_t].len);
+        t_copy[items[last_t].len - 2] ^= 0x01;
+        bad[last_t].data = t_copy;
         CHECK(pqsb_verify_spend(ctx, &spend.tx, bad, n_items, spk_keys) != PQSB_OK);
 
         tx.out[0].value -= 1;
@@ -173,7 +175,8 @@ void test_search_level64(void) {
     CHECK(pqsb_tx_context_digest(&result.tx, &result.script, PQSB_H, z9) == 0);
     CHECK(!spendcheck_verify_sig(parsed.in[0].wit[0], result.ordinary_pubkey, PQSB_PUBKEY_LEN, z9));
 
-    printf("search level %u: spend %zu bytes, 51 witness items, 37 ECDSA checks\n", LEVEL, raw_len);
+    printf("search level %u: spend %zu bytes, %u witness items, %u ECDSA checks\n", LEVEL, raw_len,
+           (unsigned)PQSB_WITNESS_ITEMS, 4u * PQSB_H + 1u);
 
     pqsb_search_free(&search);
     pqsb_keys_wipe(&keys);

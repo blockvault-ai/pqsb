@@ -161,20 +161,24 @@ static void test_estimate(void) {
     uint32_t weight = 0;
     size_t len = payment(outs, PAY_VALUE);
 
-    /* Paper App. C: at most 4,411 WU at D1 = 55 with one P2WPKH payment; +1 per level below. */
-    CHECK(pqsb_estimate_spend(88, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4411);
-    CHECK(pqsb_estimate_spend(80, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4412);
-    CHECK(pqsb_estimate_spend(72, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4413);
-    CHECK(pqsb_estimate_spend(64, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4414);
+    /*
+     * One P2WPKH payment plus the nonce output at D1 = 55: 125 bytes outside the witness, and a
+     * witness of 4,388 (count, signature of 72, three tags, eight positions, script of 2,686).
+     * Upstream's 1,180 vB is this spend without the 43-byte nonce output. +1 WU per level below.
+     */
+    CHECK(pqsb_estimate_spend(88, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4888);
+    CHECK(pqsb_estimate_spend(80, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4889);
+    CHECK(pqsb_estimate_spend(72, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4890);
+    CHECK(pqsb_estimate_spend(64, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4891);
 
     /* A P2TR payment is 12 bytes longer: +48 WU. A P2WPKH change adds 31 bytes: +124 WU. */
     script[0] = 0x51;
     script[1] = 0x20;
     memset(script + 2, 0x22, 32);
     len = put_output(outs, 0, PAY_VALUE, script, 34);
-    CHECK(pqsb_estimate_spend(80, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4412 + 48);
+    CHECK(pqsb_estimate_spend(80, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4889 + 48);
     len = put_output(outs, len, 1000, script, p2wpkh(script, 0x33));
-    CHECK(pqsb_estimate_spend(80, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4412 + 48 + 124);
+    CHECK(pqsb_estimate_spend(80, outs, (uint32_t)len, &weight) == PQSB_OK && weight == 4889 + 48 + 124);
 
     CHECK(pqsb_estimate_spend(80, outs, 0, &weight) == PQSB_ERR_OUTPUT);
     CHECK(pqsb_estimate_spend(79, outs, (uint32_t)len, &weight) == PQSB_ERR_LEVEL);

@@ -7,8 +7,8 @@
 #include "hash.h"
 #include "test.h"
 
-/* SPEC.md 4.3: 51 witness items including the script. */
-#define N_WIT 51u
+/* SPEC.md 4.3: 45 witness items including the script. */
+#define N_WIT 45u
 
 int spendcheck_verify_sig(tp_slice sig, const uint8_t *key, size_t key_len, const uint8_t digest[32]) {
     secp256k1_context *ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
@@ -36,7 +36,7 @@ static int in_pool(const uint8_t pool[PQSB_N][PQSB_COMMIT_LEN], const uint8_t h[
     return 0;
 }
 
-static void load_tx(const tp_tx *spend, uint64_t prev_value, pqsb_tx *tx) {
+void spendcheck_load_tx(const tp_tx *spend, uint64_t prev_value, pqsb_tx *tx) {
     size_t i;
     memset(tx, 0, sizeof *tx);
     tx->version = spend->version;
@@ -74,7 +74,7 @@ unsigned spendcheck_run(const tp_tx *spend, uint64_t prev_value, const uint8_t l
         return 0;
     }
 
-    /* Commitments are pushed C_79 first; pool[0] = C_1. */
+    /* Commitments are pushed C_113 first; pool[0] = C_1. */
     for (i = 0; i < PQSB_N; i++) {
         const uint8_t *p = wscript.data + i * (1 + PQSB_COMMIT_LEN);
         CHECK(p[0] == PQSB_COMMIT_LEN);
@@ -87,7 +87,7 @@ unsigned spendcheck_run(const tp_tx *spend, uint64_t prev_value, const uint8_t l
     CHECK(r->script.len == wscript.len && memcmp(r->script.bytes, wscript.data, wscript.len) == 0);
     CHECK(r->script.ops == PQSB_SCRIPT_OPS);
 
-    load_tx(spend, prev_value, &r->tx);
+    spendcheck_load_tx(spend, prev_value, &r->tx);
     for (i = 0; i <= PQSB_H; i++) {
         CHECK(pqsb_tx_context_digest(&r->tx, &r->script, i, z[i]) == 0);
     }
@@ -95,21 +95,18 @@ unsigned spendcheck_run(const tp_tx *spend, uint64_t prev_value, const uint8_t l
         checks++;
     }
 
-    /*
-     * Witness groups, bottom to top: position 9 .. 5 as (T, A, S, B, j),
-     * then positions 4 .. 1 as (tag, T, A, S, B, j).
-     */
+    /* A tag for each group: the RIPEMD160 preimage of a commitment. */
+    for (i = 0; i < PQSB_GROUPS; i++) {
+        uint8_t h[PQSB_COMMIT_LEN];
+        CHECK(w[1 + i].len == PQSB_TAG_LEN);
+        CHECK(pqsb_ripemd160(w[1 + i].data, w[1 + i].len, h) == 0 && in_pool(r->pool, h));
+    }
+
+    /* Witness groups, bottom to top: position 8 .. 1 as (T, A, S, B, number). */
     for (l = 1; l <= PQSB_H; l++) {
-        size_t base;
+        size_t base = 1 + PQSB_GROUPS + 5 * (PQSB_H - l);
         tp_slice t, a, s, b;
         uint8_t h[PQSB_COMMIT_LEN];
-        if (l > PQSB_C) {
-            base = 1 + 5 * (PQSB_H - l);
-        } else {
-            base = 1 + 5 * (PQSB_H - PQSB_C) + 6 * (PQSB_C - l) + 1;
-            CHECK(w[base - 1].len == PQSB_TAG_LEN);
-            CHECK(pqsb_ripemd160(w[base - 1].data, w[base - 1].len, h) == 0 && in_pool(r->pool, h));
-        }
         t = w[base];
         a = w[base + 1];
         s = w[base + 2];

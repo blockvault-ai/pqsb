@@ -1,16 +1,18 @@
 /*
  * Independent verification of a PQSB-segwit spend for the JavaScript tests:
- * bitcoinjs-lib parses and computes the ten BIP143 digests, tiny-secp256k1
- * checks the 37 ECDSA relations. No code is shared with the C core.
+ * bitcoinjs-lib parses and computes the nine BIP143 digests, tiny-secp256k1
+ * checks the 33 ECDSA relations. No code is shared with the C core.
  * Runs under node and in a browser.
  */
 import * as bitcoin from 'bitcoinjs-lib';
 import * as ecc from 'tiny-secp256k1';
 
-const POSITIONS = 9;
-const PINNED = 4;
-const WITNESS_ITEMS = 51;
-const SCRIPT_LENGTH = 1985;
+const POSITIONS = 8;
+const GROUPS = 3;
+const COMMITMENTS = 113;
+const COMMITMENT_PUSH_LENGTH = 21;
+const WITNESS_ITEMS = 1 + GROUPS + 5 * POSITIONS + 1;
+const SCRIPT_LENGTH = 2686;
 const ECDSA_BLOCK_LENGTH = 15;
 const SCRIPT_TAIL_LENGTH = 37;
 const SIGHASH_ALL = 1;
@@ -30,12 +32,40 @@ function randomBytes(length) {
   return bytes;
 }
 
-/* Witness index of T for position l = 1..9: A, Sigma, B, j follow. */
+/* Witness index of T for position l = 1..8: A, Sigma, B and the number follow. */
 function positionBase(position) {
-  if (position > PINNED) {
-    return 1 + 5 * (POSITIONS - position);
+  return 1 + GROUPS + 5 * (POSITIONS - position);
+}
+
+/* The commitments the script pushes first, as hex. */
+function commitmentsOf(script) {
+  const commitments = new Set();
+  for (let i = 0; i < COMMITMENTS; i += 1) {
+    const push = script.subarray(i * COMMITMENT_PUSH_LENGTH, (i + 1) * COMMITMENT_PUSH_LENGTH);
+    if (push[0] === COMMITMENT_PUSH_LENGTH - 1) {
+      commitments.add(toHex(push.subarray(1)));
+    }
   }
-  return 1 + 5 * (POSITIONS - PINNED) + 6 * (PINNED - position) + 1;
+  return commitments;
+}
+
+/* Every tag and every opening hashes to a commitment of its own. */
+function opensDistinctCommitments(witness) {
+  const commitments = commitmentsOf(witness[WITNESS_ITEMS - 1]);
+  const opened = new Set();
+  for (let group = 0; group < GROUPS; group += 1) {
+    opened.add(toHex(bitcoin.crypto.ripemd160(witness[1 + group])));
+  }
+  for (let position = 1; position <= POSITIONS; position += 1) {
+    opened.add(toHex(bitcoin.crypto.hash160(witness[positionBase(position) + 2])));
+  }
+  let known = 0;
+  for (const commitment of opened) {
+    if (commitments.has(commitment)) {
+      known += 1;
+    }
+  }
+  return commitments.size === COMMITMENTS && known === GROUPS + POSITIONS;
 }
 
 /* scriptCode of context k: the script after the k-th OP_CODESEPARATOR. */
@@ -94,7 +124,7 @@ export function makeFunding(scriptPubKey, value) {
 /*
  * Returns the list of problems found in a spend; an empty list means it
  * spends the funded vault output, pays exactly `payment` (and `change`,
- * when given), ends with the nonce output and carries 37 valid signatures
+ * when given), ends with the nonce output and carries 33 valid signatures
  * bound to the funded value.
  */
 export function spendProblems({ txBytes, txid, weight, funding, scriptPubKey, payment, change }) {
@@ -127,7 +157,8 @@ export function spendProblems({ txBytes, txid, weight, funding, scriptPubKey, pa
   const nonce = tx.outs[tx.outs.length - 1];
   expect(nonce.value === 0n && nonce.script.length === 34, 'nonce output shape');
   expect(nonce.script[0] === 0x6a && nonce.script[1] === 0x20, 'nonce output is OP_RETURN <32 bytes>');
-  expect(countValidSignatures(tx, funding.value) === SIGNATURES, 'all 37 ECDSA checks');
+  expect(witness.length === WITNESS_ITEMS && opensDistinctCommitments(witness), 'tags and openings open 11 commitments of the script');
+  expect(countValidSignatures(tx, funding.value) === SIGNATURES, 'all 33 ECDSA checks');
   expect(countValidSignatures(tx, funding.value - 1n) === 0, 'no signature holds for another input value');
   return problems;
 }

@@ -157,7 +157,7 @@ async function testBasics(deps: ServiceDeps, gpuExpected: boolean): Promise<void
   check((await errorCode(client.createVault({ vaultKey: copy.slice(), level: 64, network: 'mainnet' }))) === 'LEVEL', 'level 64 refused on mainnet');
 
   const estimate = await client.estimateSpend(80, [payment()]);
-  check(estimate.weight === 4412 && estimate.vsize === 1103, 'estimate at level 80');
+  check(estimate.weight === 4889 && estimate.vsize === 1223, 'estimate at level 80');
   client.dispose();
 }
 

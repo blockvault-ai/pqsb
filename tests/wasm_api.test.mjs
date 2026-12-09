@@ -17,7 +17,7 @@ const ERR_STATE = -5;
 const ERR_LEVEL = -6;
 const ERR_FEE = -8;
 const ERR_FUNDING = -11;
-const TX_MAX = 4608;
+const TX_MAX = 5120;
 const PREV_VALUE = 100000n;
 const PAY_VALUE = 98000n;
 const BATCH = 8192;
@@ -77,7 +77,7 @@ async function main() {
   const outputs = put(module, outputBytes);
   const weightPointer = module._malloc(4);
   check(module._pqsb_estimate_spend(80, outputs, outputBytes.length, weightPointer) === 0, 'estimate');
-  check(readU32(module, weightPointer) === 4412, 'estimate at level 80 is 4,412 WU');
+  check(readU32(module, weightPointer) === 4889, 'estimate at level 80 is 4,889 WU');
   check(module._pqsb_estimate_spend(LEVEL, outputs, outputBytes.length, weightPointer) === 0, 'estimate level 64');
   const weightBound = readU32(module, weightPointer);
 
@@ -120,7 +120,7 @@ async function main() {
 
   process.stdout.write(
     `wasm api level ${LEVEL}: ${tries} tries in ${seconds.toFixed(2)} s (${Math.round(tries / seconds)} tries/s), ` +
-      `${txBytes.length} bytes, weight ${weight}, 37 ECDSA checks by bitcoinjs-lib + tiny-secp256k1\n`,
+      `${txBytes.length} bytes, weight ${weight}, 33 ECDSA checks by bitcoinjs-lib + tiny-secp256k1\n`,
   );
   if (failures > 0) {
     process.stderr.write(`${failures} failure(s)\n`);

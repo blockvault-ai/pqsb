@@ -135,8 +135,10 @@ static int entries_distinct(const uint8_t entry[PQSB_H]) {
 }
 
 /*
- * SPEC.md 6.2 steps 2-4 on the matched entries. The rule reads only the
- * commitment indices, which the released spend makes public (step 6).
+ * SPEC.md 6.2 steps 2-4 on the matched entries: tags have to fit, and the
+ * spend may leave a forger no more than the cap of arrangements. The rule
+ * reads only the commitment indices, which the released spend makes public
+ * (step 6).
  */
 static int release_rule(pqsb_search *s, pqsb_candidate *c) {
     uint8_t entry[PQSB_H];
@@ -149,9 +151,9 @@ static int release_rule(pqsb_search *s, pqsb_candidate *c) {
     s->stats.all_positions++;
     if (entries_distinct(entry)) {
         s->stats.distinct++;
-        if (pqsb_pool_honest(entry, c->depth, c->pin)) {
-            s->stats.pool++;
-            ok = pqsb_pool_pinned_tuples(entry, c->pin) == 1;
+        if (pqsb_pool_solve(entry, c->tag, c->number)) {
+            s->stats.tagged++;
+            ok = pqsb_pool_arrangements(entry, c->tag, PQSB_CAP) <= PQSB_CAP;
         }
     }
     pqsb_zeroize(entry, sizeof entry);
@@ -297,7 +299,7 @@ static int build_position(const secp256k1_context *ctx, const pqsb_search *s, co
         rc = pqsb_short_sig(m->t, s->lengths[l], out->t[l]);
     }
     memcpy(out->sigma[l], s->keys->opening[m->entry], PQSB_OPENING_LEN);
-    out->depth[l] = c->depth[l];
+    out->number[l] = c->number[l];
     pqsb_zeroize(esk, sizeof esk);
     pqsb_zeroize(scalar, sizeof scalar);
     return rc;
@@ -321,11 +323,11 @@ int pqsb_search_build_spend(const secp256k1_context *ctx, const pqsb_search *s,
     for (l = 0; rc == PQSB_OK && l < PQSB_H; l++) {
         rc = build_position(ctx, s, c, l, out);
     }
-    for (l = 0; rc == PQSB_OK && l < PQSB_C; l++) {
-        memcpy(out->tag[l], s->keys->tag[c->pin[l]], PQSB_TAG_LEN);
+    for (l = 0; rc == PQSB_OK && l < PQSB_GROUPS; l++) {
+        memcpy(out->tag[l], s->keys->tag[c->tag[l]], PQSB_TAG_LEN);
     }
 
-    /* Ordinary signature over z_9 (RFC 6979, low-s). */
+    /* Ordinary signature over z_8 (RFC 6979, low-s). */
     if (rc == PQSB_OK &&
         !(secp256k1_ecdsa_sign(ctx, &sig, c->z[PQSB_H], s->keys->k_ord, NULL, NULL) &&
           secp256k1_ecdsa_signature_serialize_der(ctx, out->sig_ord, &sig_len, &sig))) {
@@ -349,17 +351,21 @@ size_t pqsb_spend_items(const pqsb_spend *sp, pqsb_item items[PQSB_WITNESS_ITEMS
     size_t n = 0;
     unsigned l;
     item(&items[n++], sp->sig_ord, sp->sig_ord_len);
+    for (l = 0; l < PQSB_GROUPS; l++) {
+        item(&items[n++], sp->tag[l], PQSB_TAG_LEN);
+    }
     for (l = PQSB_H; l >= 1; l--) {
         unsigned i = l - 1;
-        if (l <= PQSB_C) {
-            item(&items[n++], sp->tag[i], PQSB_TAG_LEN);
+        size_t number_len = 1;
+        /* Minimal script number: 0 is the empty vector; the largest, 116, fits one byte. */
+        if (sp->number[i] == 0) {
+            number_len = 0;
         }
         item(&items[n++], sp->t[i], sp->t_len[i]);
         item(&items[n++], sp->a[i], PQSB_PUBKEY_LEN);
         item(&items[n++], sp->sigma[i], PQSB_OPENING_LEN);
         item(&items[n++], sp->b[i], PQSB_PUBKEY_LEN);
-        /* Minimal script number: depth 0 is the empty vector. */
-        item(&items[n++], &sp->depth[i], sp->depth[i] == 0 ? 0 : 1);
+        item(&items[n++], &sp->number[i], number_len);
     }
     item(&items[n++], sp->script, PQSB_SCRIPT_LEN);
     return n;

@@ -1,5 +1,5 @@
 /*
- * Vault key material of SPEC.md 3: ordinary key, 79 secret scalars,
+ * Vault key material of SPEC.md 3: ordinary key, 113 secret scalars,
  * openings, commitments and tags, all derived from the 32-byte vault key.
  * Every field is secret until the spend is broadcast; wipe after use.
  */

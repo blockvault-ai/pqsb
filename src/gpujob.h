@@ -7,7 +7,7 @@
  * Layout, in words (ts/kernel.ts mirrors these offsets):
  *
  *   0          layout version
- *   1          number of intervals NI (316)
+ *   1          number of intervals NI (452)
  *   2..9       nonce key, 8 big-endian words
  *   10..53     hash descriptor of hashOutputs   (value inserted: the nonce)
  *   54..97     hash descriptor of z_0           (value inserted: hashOutputs)
@@ -26,7 +26,7 @@
  * hash the 32-byte result once more.
  *
  * The intervals are the values of d_1 that match position 1: for each of
- * the 158 sorted centres u, [u - hi, u - lo] and [u + lo, u + hi]. They are
+ * the 226 sorted centres u, [u - hi, u - lo] and [u + lo, u + hi]. They are
  * disjoint, ascending, and never wrap around q.
  */
 #ifndef PQSB_GPUJOB_H

@@ -13,6 +13,7 @@ static void test_selftest(void) {
 int main(void) {
     test_selftest();
     test_mainnet_pins88();
+    test_upstream_tags();
     test_keys();
     test_pool_rules();
     test_length_windows();

@@ -13,7 +13,7 @@
 #define LABEL_MAX 32
 #define SALT_MAX 48
 
-static const char SALT_FORMAT[] = "BlockVault/PQSB-segwit/v1/level/%u";
+static const char SALT_FORMAT[] = "BlockVault/PQSB-segwit-tags/v1/level/%u";
 
 const uint8_t PQSB_L[32] = {
     0x00, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -28,8 +28,8 @@ static const uint8_t U_LO[32] = {
 
 /* w = floor(|U| / N), |U| = (q - 1)/2 - 2L */
 static const uint8_t CELL_W[32] = {
-    0x01, 0x9b, 0x8b, 0x57, 0x7e, 0x61, 0x37, 0x16, 0xae, 0xfc, 0xc2, 0x6e, 0x2d, 0x5d, 0xf9, 0x84,
-    0xda, 0x4b, 0xa3, 0x6c, 0x65, 0x90, 0xa9, 0x85, 0x3d, 0x29, 0xd6, 0x78, 0xca, 0x3a, 0xac, 0x28,
+    0x01, 0x1f, 0xb7, 0x81, 0x21, 0xfb, 0x78, 0x12, 0x1f, 0xb7, 0x81, 0x21, 0xfb, 0x78, 0x12, 0x1f,
+    0xb6, 0x10, 0xa1, 0xd3, 0xb6, 0x03, 0xb8, 0x36, 0xa2, 0xd4, 0xc0, 0xfc, 0x17, 0x93, 0x7f, 0x27,
 };
 
 static uint8_t smear(uint8_t v) {
@@ -143,7 +143,7 @@ static void write_opening(const uint8_t s[32], uint8_t out[PQSB_OPENING_LEN]) {
 }
 
 /*
- * SPEC.md 3.3.7: the 158 values +-s_j are pairwise more than 2L apart,
+ * SPEC.md 3.3.7: the 2N values +-s_j are pairwise more than 2L apart,
  * including across 0 (2 s_min > 2L) and across q/2 (q - 2 s_max > 2L).
  */
 static int separation_check(const pqsb_vault_keys *keys) {
@@ -308,6 +308,7 @@ int pqsb_keys_selftest(void) {
     uint8_t covered[32];
     uint8_t rest[32];
     uint8_t n_cells[32];
+    uint8_t floor[32] = {0};
 
     /* U.lo == L + 1 */
     pqsb_u256_from_u32(one, 1);
@@ -331,9 +332,10 @@ int pqsb_keys_selftest(void) {
         return 0;
     }
 
-    /* w - 2L > 2^200 (SPEC.md 3.3.3), i.e. the draw interval is not degenerate */
+    /* w - 2L > 2^200 (SPEC.md 3.3.3): every scalar has more than 2^200 values */
+    floor[6] = 0x01;
     if (pqsb_u256_sub(rest, CELL_W, PQSB_L) != 0 || pqsb_u256_sub(rest, rest, PQSB_L) != 0 ||
-        rest[0] != 0x00 || rest[1] < 0x80) {
+        pqsb_u256_cmp(rest, floor) <= 0) {
         return 0;
     }
     return 1;

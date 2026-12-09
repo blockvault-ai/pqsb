@@ -12,12 +12,12 @@ import hmac
 
 Q = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 R = 0x3B78CE563F89A0ED9414F5AA28AD0D96D6795F9C63
-N = 79
+N = 113
 L = 2**247 - 1
 U_LO = L + 1
 U_HI = (Q - 1) // 2 - L
 W = (U_HI - U_LO + 1) // N
-SALT_PREFIX = "BlockVault/PQSB-segwit/v1/level/"
+SALT_PREFIX = "BlockVault/PQSB-segwit-tags/v1/level/"
 MAX_TRIES = 256
 
 
@@ -103,12 +103,14 @@ def main() -> None:
     all_s = b"".join(s.to_bytes(32, "big") for s in scalars)
     all_open = b"".join(opening(s) for s in scalars)
     assert all(len(opening(s)) == 60 for s in scalars)
+    assert W - 2 * L > 2**200
+    print("cell w  ", f"{W:064x}")
     print("k_ord   ", f"{k_ord:064x}")
     print("perm[0..7]", perm[:8])
     print("s_1     ", f"{scalars[0]:064x}")
-    print("s_79    ", f"{scalars[-1]:064x}")
-    print("sha256(s_1..s_79)        ", hashlib.sha256(all_s).hexdigest())
-    print("sha256(opening_1..79)    ", hashlib.sha256(all_open).hexdigest())
+    print(f"s_{N}   ", f"{scalars[-1]:064x}")
+    print(f"sha256(s_1..s_{N})       ", hashlib.sha256(all_s).hexdigest())
+    print(f"sha256(opening_1..{N})   ", hashlib.sha256(all_open).hexdigest())
 
 
 if __name__ == "__main__":

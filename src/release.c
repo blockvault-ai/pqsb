@@ -10,15 +10,12 @@
 
 #define COMMIT_PUSH_LEN (1 + PQSB_COMMIT_LEN)
 
-/* Witness index of T for position l = 1..H (SPEC.md 4.3): A, Sigma, B, j follow; a tag precedes. */
+/* Witness index of T for position l = 1..H (SPEC.md 4.3): A, Sigma, B and the number follow. */
 static size_t position_base(unsigned l) {
-    if (l > PQSB_C) {
-        return 1 + 5 * (size_t)(PQSB_H - l);
-    }
-    return 1 + 5 * (size_t)(PQSB_H - PQSB_C) + 6 * (size_t)(PQSB_C - l) + 1;
+    return 1 + PQSB_GROUPS + 5 * (size_t)(PQSB_H - l);
 }
 
-/* Pool index (0 = C_1) of a commitment in the witness script, which pushes C_79 first. */
+/* Pool index (0 = C_1) of a commitment in the witness script, which pushes C_113 first. */
 static int pool_index(const uint8_t *script, const uint8_t h[PQSB_COMMIT_LEN]) {
     int i;
     for (i = 0; i < PQSB_N; i++) {
@@ -32,19 +29,32 @@ static int pool_index(const uint8_t *script, const uint8_t h[PQSB_COMMIT_LEN]) {
 
 /*
  * SPEC.md 6.5 step 3: read the opened and tagged commitments back from the
- * witness, re-run the pool rule on them, and require the released depths,
- * the released pins and exactly one pinned tuple (120 arrangements).
+ * witness, re-run the script's picks on them, and require the released
+ * numbers and no more arrangements than the cap.
  */
 static int arrangements_ok(const pqsb_item *items, size_t n) {
     const pqsb_item *script = &items[n - 1];
     uint8_t entry[PQSB_H];
-    uint8_t depth[PQSB_H];
-    uint8_t pin[PQSB_C];
+    uint8_t number[PQSB_H];
+    uint8_t tag[PQSB_GROUPS];
     uint8_t h[PQSB_COMMIT_LEN];
     unsigned l;
 
     if (script->len != PQSB_SCRIPT_LEN) {
         return 0;
+    }
+    for (l = 0; l < PQSB_GROUPS; l++) {
+        const pqsb_item *preimage = &items[1 + l];
+        int idx;
+        if (preimage->len != PQSB_TAG_LEN ||
+            pqsb_ripemd160(preimage->data, preimage->len, h) != PQSB_OK) {
+            return 0;
+        }
+        idx = pool_index(script->data, h);
+        if (idx < 0) {
+            return 0;
+        }
+        tag[l] = (uint8_t)idx;
     }
     for (l = 1; l <= PQSB_H; l++) {
         const pqsb_item *sigma = &items[position_base(l) + 2];
@@ -58,7 +68,7 @@ static int arrangements_ok(const pqsb_item *items, size_t n) {
         }
         entry[l - 1] = (uint8_t)idx;
     }
-    if (!pqsb_pool_honest(entry, depth, pin)) {
+    if (!pqsb_pool_run(entry, tag, number)) {
         return 0;
     }
     for (l = 1; l <= PQSB_H; l++) {
@@ -70,18 +80,11 @@ static int arrangements_ok(const pqsb_item *items, size_t n) {
         if (j->len == 1) {
             released = j->data[0];
         }
-        if (released != depth[l - 1]) {
+        if (released != number[l - 1]) {
             return 0;
         }
     }
-    for (l = 1; l <= PQSB_C; l++) {
-        const pqsb_item *tag = &items[position_base(l) - 1];
-        if (tag->len != PQSB_TAG_LEN || pqsb_ripemd160(tag->data, tag->len, h) != PQSB_OK ||
-            pool_index(script->data, h) != (int)pin[l - 1]) {
-            return 0;
-        }
-    }
-    return pqsb_pool_pinned_tuples(entry, pin) == 1;
+    return pqsb_pool_arrangements(entry, tag, PQSB_CAP) <= PQSB_CAP;
 }
 
 int pqsb_release_check(const secp256k1_context *ctx, const pqsb_spend *sp,
@@ -127,7 +130,8 @@ int pqsb_release_weight_bound(const pqsb_tx *tx, unsigned level, uint32_t *weigh
     shape.sig_ord_len = PQSB_SIG_ORD_MAX;
     for (l = 0; l < PQSB_H; l++) {
         shape.t_len[l] = lengths[l];
-        shape.depth[l] = PQSB_DEPTH_ITEM_MAX;
+        /* Any number but 0 is one byte. */
+        shape.number[l] = 1;
     }
     n = pqsb_spend_items(&shape, items);
     return pqsb_tx_weight(tx, items, n, weight);

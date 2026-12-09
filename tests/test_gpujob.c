@@ -145,19 +145,22 @@ static void model_probe(uint64_t counter, uint32_t count) {
 /*
  * The job's shape: the byte offset of the hashed value in each message and
  * the blocks after it. The outputs hash follows the sizes of the outputs;
- * the two digests are fixed by the lock's script.
+ * the two digests are fixed by the lock's script: z_0 signs all 2,686
+ * bytes of it, z_1 the 142 bytes after the first OP_CODESEPARATOR, whose
+ * message ends within the block that holds the hashed outputs.
  */
 static void check_job_shape(uint32_t outputs_insert, uint32_t outputs_blocks) {
-    static const uint32_t digest_insert[2] = {56, 18};
+    static const uint32_t digest_insert[2] = {53, 3};
+    static const uint32_t digest_blocks[2] = {2, 1};
     unsigned k;
     CHECK(job[PQSB_GPU_OFF_VERSION] == PQSB_GPU_LAYOUT_VERSION);
-    CHECK(job[PQSB_GPU_OFF_INTERVALS] == 316);
+    CHECK(job[PQSB_GPU_OFF_INTERVALS] == 4 * PQSB_N);
     CHECK(job[PQSB_GPU_OFF_OUTPUTS + PQSB_GPU_HASH_INSERT] == outputs_insert);
     CHECK(job[PQSB_GPU_OFF_OUTPUTS + PQSB_GPU_HASH_BLOCKS] == outputs_blocks);
     for (k = 0; k < 2; k++) {
         const uint32_t *desc = job + PQSB_GPU_OFF_Z0 + k * PQSB_GPU_HASH_WORDS;
         CHECK(desc[PQSB_GPU_HASH_INSERT] == digest_insert[k]);
-        CHECK(desc[PQSB_GPU_HASH_BLOCKS] == 2);
+        CHECK(desc[PQSB_GPU_HASH_BLOCKS] == digest_blocks[k]);
     }
 }
 
@@ -218,7 +221,7 @@ static void test_selftest_session(void) {
     CHECK(pqsb_spend_gpu_job(job, PQSB_GPU_JOB_WORDS) == PQSB_OK);
     check_job_shape(42, 2);
 
-    /* The model's hit list is exactly the core's, about 2^-8.7 of the counters. */
+    /* The model's hit list is exactly the core's, about 2^-8.2 of the counters. */
     n = model_search(0, SELFTEST_COUNT);
     printf("gpu job selftest: %u position-1 hits in %u counters\n", n, SELFTEST_COUNT);
     CHECK(n >= 4 && n <= 24);

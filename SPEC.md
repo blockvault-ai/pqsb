@@ -1,21 +1,23 @@
-# Quantum Vault — PQSB-segwit clean-room specification
+# Quantum Vault — PQSB-segwit specification (lock with tags over groups)
 
-Status: draft v0.1 (2026-12-06). Experimental, unaudited.
+Status: draft v0.2 (2026-12-09). Experimental, unaudited.
 
-## 0. Provenance and clean-room rules
+## 0. Provenance
 
-- **Sources used to write this spec:** the paper *Practical Quantum Safe Bitcoin: Introspection Signatures* (Espresso Systems, Dec 2026), the prose `.md` docs of the EspressoSystems/PQSB repository, and public Bitcoin mainnet transactions.
-- **Sources NOT used:** any source code of that repository (`qsb2/*.py`, `solver/*`, `verifier/*`). The upstream repository has no license, so its code must not be copied, ported or consulted.
-- **Implementers read only this spec,** the cited BIPs and public chain data. If something is missing here, the spec writer extends it from the paper and docs.
-- **Attribution:** code headers and the UI credit "PQSB-segwit construction by Espresso Systems (paper)". This implementation is independent.
-- **Cryptographic parameters are not ours to tune.** We use the paper's published 79-commitment layout so its bounds apply. Any other layout requires a new security analysis.
+- **Sources:** the paper *Practical Quantum Safe Bitcoin: Introspection Signatures* (Espresso Systems, Dec 2026, §7 as revised), the docs of the EspressoSystems/PQSB repository, public Bitcoin mainnet transactions and, since 2026-12-09, the upstream Python `pqai-btc-everything/implementation-app/qsb2/p2wsh_tags.py` at commit `3580b12`.
+- **History.** v0.1 of this spec was clean-room, because upstream had no license, and built the earlier lock with pins (9 positions, 79 commitments, 4 pins). Upstream is MIT since 2026-12-07, and it replaced that lock on 2026-12-08. On 2026-12-09 we dropped the clean-room rule and moved to the new lock.
+- **What follows upstream:** the script layout, the schedule of tag checks and lookups, the signer's choice of tags and the count of arrangements (§4, §6.2, §6.3). `src/pool.c` and `src/script.c` are C written here from that Python's logic; no upstream file is included. See `NOTICE`.
+- **What is ours:** the key derivation (§3), the nonce (§5.3), the C core, the GPU filter and the worker.
+- **Held against upstream by vectors (§10),** not by shared code: a whole spend made by the upstream Python and 2,000 of its pool decisions.
+- **Cryptographic parameters are not ours to tune.** We use the published layout so the paper's bounds apply. Any other layout requires a new security analysis.
+- **The earlier lock is no longer built.** Its secrets used another HKDF salt (§3.1), so no opening is shared between the two locks. A vault of the earlier lock cannot be spent by this core; none was funded outside regtest.
 
 ## 0.1 Implementation architecture
 
 | Layer | Language | Runs in | Responsibility |
 |---|---|---|---|
 | `pqsb-core/src` | C99 | WASM (WebView), host `gcc` for tests | key derivation, script, tx + BIP143 digests, search state, hit decision, witness, script interpreter |
-| `pqsb-core/wgsl` | WGSL | WebGPU compute (WebView) | **filter only:** nonce → digests → position-1 distance test |
+| `pqsb-core/ts/kernel.ts` | WGSL, generated per transaction shape (§7.2) | WebGPU compute (WebView) | **filter only:** nonce → digests → position-1 distance test |
 | `pqsb-core/ts` | TypeScript | Web Worker | WASM loader, GPU dispatch, CPU-worker fallback, progress |
 | App | TS / Vue | WebView | UTXOs, fees, broadcast, DB, UI (existing services) |
 
@@ -26,21 +28,21 @@ Status: draft v0.1 (2026-12-06). Experimental, unaudited.
 | secp256k1 keys, ECDSA sign (RFC6979, low-s), ECDSA verify, scalar ops mod q (`seckey_tweak_add/mul/negate`), point ops | `bitcoin-core/secp256k1` | v0.8.0 (submodule) | MIT |
 | SHA-256, RIPEMD-160, HMAC, HKDF (RFC 5869), zeroize | Mbed TLS LTS | v3.6.8 (submodule) | Apache-2.0 |
 
-- **Our own code** is limited to protocol glue: serialization, script assembly, the pool/pin rules, the interpreter for the opcodes of §4, and the search loop.
+- **Our own code** is limited to protocol glue: serialization, script assembly, the pool and tag rules, the interpreter for the opcodes of §4, and the search loop.
 - **The GPU kernel is untrusted.** No audited WGSL SHA-256 exists, so the kernel only proposes candidate nonces. The C core recomputes every candidate from scratch with the audited libraries (§6.2–6.5). A faulty GPU can only waste time, never produce an invalid or weaker spend.
-- **GPU self-test before every run:** SHA-256 known-answer tests, and a planted-hit job whose expected hit is known. Fall back to CPU workers if either fails.
+- **GPU self-test before every search (§7.4):** a SHA-256 known answer, probe counters compared with the core, and an exact list of position-1 hits. Fall back to CPU workers if any fails.
 - **Same C sources** can later be built for Android NDK / iOS if WebView performance is insufficient.
 
 ## 0.2 Worker boundary (app ⇄ pqsb worker)
 
-The app knows nothing about scripts, pins, nonces or digests. It runs one dedicated Web Worker (`@blockvault/pqsb`), which hosts the WASM core and the GPU. The app passes only what follows.
+The app knows nothing about scripts, tags, nonces or digests. It runs one dedicated Web Worker (`@blockvault/pqsb`), which hosts the WASM core and the GPU. The app passes only what follows.
 
 | Request | App sends | Worker returns |
 |---|---|---|
-| `selftest` | – | `{ ok, gpu: { available, kat, rate } }` |
-| `createVault` | `vaultKey` (32 B, §3.1), `level`, `network` | `{ address, scriptPubKey }` |
+| `selftest` | optional `outputs[]` of the spend being prepared | `{ ok, gpu: { available, reason? } }` |
+| `createVault` | `vaultKey` (32 B, §3.1), `level`, `network` | `{ scriptPubKey }`; the client library adds the bech32 `address` |
 | `estimateSpend` | `level`, `outputs[]` | `{ weight, vsize }`: the largest the spend can be |
-| `spendVault` | `vaultKey`, `level`, `network`, `utxo {txid, vout, value}`, `fundingTxHex`, `outputs[] {scriptPubKey, value}`, `maxFee` | progress events, then `{ txHex, txid, weight, vsize, tries }` |
+| `spendVault` | `vaultKey`, `level`, `network`, `fundingTx` (raw bytes), `vout`, `outputs[] {scriptPubKey, value}`, `maxFee`, `backend` | progress events, then `{ tx, txid, weight, vsize, tries, backend }` |
 | `cancel` | – | `{ cancelled }` |
 
 Rules:
@@ -50,10 +52,12 @@ Rules:
 - **Fee sanity:** a signature spent on a wrong fee cannot be redone, so the core refuses the request before any secret is derived unless all of this holds (§0.3):
   - the outputs are below the UTXO value, and the fee is at most the caller's `maxFee`;
   - the fee is between 1 and 2,000 sat/vB on the largest possible size. Below 1 the spend may not relay; above 2,000 a change output is probably missing.
-- **Funding check (TS layer of the worker, pending):** `fundingTxHex` must hash to `utxo.txid`, and its output `vout` must carry exactly `utxo.value` and the vault's scriptPubKey. BIP143 signs the input value: a wrong value yields a spend every node rejects, after the openings have been shown.
+- **Funding check (in the core):** the app passes the raw funding transaction and the output index, never a txid or a value. The core computes the txid, reads the value, and requires that output to pay this vault (`PQSB_ERR_FUNDING` otherwise). BIP143 signs the input value: a wrong value yields a spend every node rejects, after the openings have been shown.
+- **Warm-up.** `selftest` with the outputs of the spend being prepared compiles and tests the GPU kernel for their sizes (§7.2), so `spendVault` does not wait for the shader compiler. The app calls it when the confirmation screen opens.
+- **Backends.** The client asks for `webgpu` first. On `GPU_UNAVAILABLE` or `GPU_FAULT` it starts N workers with `backend: 'wasm'` and takes the first result (§7.3).
 - **A zero `vaultKey` is refused.** It is a wiped buffer, and it would create a vault anyone can derive.
 - **The witness script stays inside the worker** until the spend is returned: `createVault` returns only the address, the scriptPubKey and the script hash (§9.3).
-- **Inside the worker:** the 79 scalars, the ordinary key and the GPU buffers are derived and live only in the WASM heap and the GPU. They are wiped on completion, cancel, error and `terminate()`.
+- **Inside the worker:** the 113 scalars, the ordinary key and the GPU buffers are derived and live only in the WASM heap and the GPU. They are wiped on completion, cancel, error and `terminate()`.
 - **Outputs are final.** The app chooses payment, change and fee; the worker appends only the nonce output (§5.3) and never changes values.
 - **Never re-sign.** The worker is stateless; the app persists `{txHex, txid}` before broadcast (§9). A second `spendVault` for a vault with a persisted spend is refused by the app layer.
 - **Progress events** carry only `{ tries, ratePerSec, elapsedMs, backend: 'webgpu' | 'wasm' }`. No secret and no nonce.
@@ -67,10 +71,14 @@ The WASM module (`build/wasm/pqsb.mjs` + `pqsb.wasm`) exports exactly these call
 |---|---|
 | `pqsb_selftest()` | KATs of every primitive, constants against libsecp256k1, random source. Cached; everything else fails until it passes. |
 | `pqsb_vault_script_pubkey(key, level, network, spk)` | The vault's P2WSH scriptPubKey. Nothing else leaves. |
-| `pqsb_estimate_spend(level, outputs, len, weight)` | Largest weight for these outputs (ordinary signature of 72 bytes, every depth one byte). Level 88 with one P2WPKH payment gives the paper's 4,411 WU. |
-| `pqsb_spend_begin(key, level, network, prev_txid, prev_vout, prev_value, outputs, len, max_fee)` | Validates, then derives the keys and draws the nonce key. |
+| `pqsb_estimate_spend(level, outputs, len, weight)` | Largest weight for these outputs (ordinary signature of 72 bytes, every witness number one byte). Level 80 with one P2WPKH payment gives 4,889 WU. |
+| `pqsb_spend_begin(key, level, network, funding_tx, funding_len, prev_vout, outputs, len, max_fee)` | Validates, reads txid and value from the funding transaction, then derives the keys and draws the nonce key. |
 | `pqsb_spend_search(count)` | Next `count` nonces on the CPU: 1 found, 0 not yet, < 0 error. |
-| `pqsb_spend_check(counter)` | One GPU candidate, recomputed from scratch. Same results. |
+| `pqsb_spend_check(counter)` | One GPU candidate, recomputed from scratch. Same results, plus `PQSB_GPU_MISMATCH` when the counter does not match position 1. |
+| `pqsb_spend_gpu_job(job, cap_words)` | The job buffer of the GPU filter for this session (§7.2). Secret. |
+| `pqsb_spend_gpu_probe(counter, count, records)` | Compares what the kernel computed for `count` counters with the core's own values (§7.4). |
+| `pqsb_gpu_selftest_begin(outputs, len)` | A session with fixed test keys and these outputs, so its job has the shape of the coming spend. |
+| `pqsb_gpu_selftest_expect(start, count, hits, n)` | Compares the kernel's position-1 hits over a counter range with the core's exact list. |
 | `pqsb_spend_tries()` | Nonces evaluated by the core in this session. |
 | `pqsb_spend_result(tx, cap, len, txid, weight)` | The signed transaction, its txid (display order) and exact weight. |
 | `pqsb_spend_end()` | Wipes the session. |
@@ -84,18 +92,19 @@ The WASM module (`build/wasm/pqsb.mjs` + `pqsb.wasm`) exports exactly these call
 
 ## 1. Scope
 
-- One construction: **PQSB-segwit with pins** (paper §6, App. C). It is a P2WSH output, its spend is standard and relays through the normal mempool.
-- One layout: h = 9 positions, N = 79 commitments, c = 4 pins, μ = 120 arrangements.
+- One construction: **PQSB-segwit with tags over groups** (paper §7). It is a P2WSH output, its spend is standard and relays through the normal mempool.
+- One layout: h = 8 positions, N = 113 commitments, 3 tags over groups of 3, 2 and 2 positions, one free position, and a cap of 1 arrangement. Upstream names it schedule `AllBlCllllf`, joins `422`.
 - Levels are set only by the first position's length D₁:
 
-| Level (bits) | D₁ | D₂..D₉ | Expected nonces | Allowed on |
+| Level (bits) | D₁ | D₂..D₈ | Expected nonces | Allowed on |
 |---|---|---|---|---|
-| 64.09 | 58 | 59 | 2^15.79 | regtest only |
-| 72.09 | 57 | 59 | 2^23.79 | regtest only |
-| **80.09** | **56** | **59** | **2^31.79** | **mainnet default** |
-| 88.09 | 55 | 59 | 2^39.79 | mainnet, opt-in (desktop-class hardware) |
+| 64 | 58 | 59 | 2^11.46 | regtest only |
+| 72 | 57 | 59 | 2^19.46 | regtest only |
+| **80** | **56** | **59** | **2^27.46** | **mainnet default** |
+| 88 | 55 | 59 | 2^35.46 | mainnet, opt-in (desktop-class hardware) |
 
-- Not covered: PQSB-legacy and the 91-bit (h = 8, N = 110) lock. The GPU is used only as a filter (§7); there is no stand-alone GPU solver.
+- Measured (`tools/tries_stats.mjs`, 1,500 fresh vaults at level 64): mean 2^11.41 tries per spend.
+- Not covered: PQSB-legacy, the earlier lock with pins, upstream's 9-position variants and its level 96. The GPU is used only as a filter (§7); there is no stand-alone GPU solver.
 
 ## 2. Notation and constants
 
@@ -106,7 +115,7 @@ The WASM module (`build/wasm/pqsb.mjs` + `pqsb.wasm`) exports exactly these call
 - `HASH160(x) = RIPEMD160(SHA256(x))`.
 - `|x|` is the absolute value of x taken in the symmetric range `[-(q-1)/2, (q-1)/2]`.
 - Digest integer: `z = int_be(sighash32) mod q`. This is how ECDSA reads a 32-byte hash.
-- Positions are 1-indexed, `ℓ = 1..9`. Pinned positions are `ℓ = 1..4`.
+- Positions are 1-indexed, `ℓ = 1..8`. Groups are A = {7, 2, 1}, B = {6, 3}, C = {5, 4}; position 8 is in no group (§4.2).
 
 ### 2.1 Length windows
 
@@ -131,8 +140,9 @@ Everything is derived deterministically from the wallet mnemonic, so vaults can 
 
 - Path: `m/9393'/coin'/v'` (BIP32 from the BIP39 seed), where `v` is the vault index (0, 1, 2, …) and `coin` is 0 on mainnet and 1 on test networks. Every step is hardened.
 - `ikm = privkey(m/9393'/coin'/v')`, 32 bytes. Its public key and any xpub on this path are never computed or exported.
-- `prk = HKDF-Extract(SHA-256, salt = "BlockVault/PQSB-segwit/v1/level/" + level, ikm)`, with `level` in decimal (64, 72, 80, 88).
+- `prk = HKDF-Extract(SHA-256, salt = "BlockVault/PQSB-segwit-tags/v1/level/" + level, ikm)`, with `level` in decimal (64, 72, 80, 88).
   - **One lock, one set of secrets.** The paper's key is single-use, and openings shared by two locks weaken both. The level is part of the salt, so the four levels of one vault key share no opening and no ordinary key.
+  - The earlier lock with pins used the salt `BlockVault/PQSB-segwit/v1/level/…`, so it shares nothing with this one either.
 - `expand(label, len) = HKDF-Expand(prk, info = label, len)`, where labels are ASCII.
 - **Rejection sampling, never modular reduction.** `draw(label, bound)` returns the first `x = int_be(expand(label + "/" + k, 32))` for `k = 0, 1, 2, …` that satisfies the bound, with the top bits masked to the bound's bit length first. Every derived value is uniform and no bignum division is needed.
 - The app derives `ikm` with its existing BIP32 code and passes only those 32 bytes to the worker (§0.2).
@@ -142,20 +152,20 @@ Everything is derived deterministically from the wallet mnemonic, so vaults can 
 
 `k_ord = draw("ordinary", 1 ≤ x < q)` (no mask), and `P_ord = k_ord·G` (compressed, 33 bytes).
 
-### 3.3 Secret scalars s₁..s₇₉
+### 3.3 Secret scalars s₁..s₁₁₃
 
-Every ± window must be disjoint from every other one, including across the `q/2` wrap. Use this cell construction:
+Every ± window must be disjoint from every other one, including across the `q/2` wrap. The paper asks for scalars in disjoint cells with more than 2^200 values each; the cell construction below is ours (N = 113):
 
 1. Usable range: `U = [L + 1, (q − 1)/2 − L]`. Every value in it is a low-s scalar.
 2. Cell width: `w = floor(|U| / N)`. Cell `k` (0-based) is `[U.lo + k·w, U.lo + (k+1)·w − 1]`.
 3. Each value is drawn at least `L` away from its cell edges, inside `[cell.lo + L, cell.hi − L]`.
    - Adjacent scalars are then ≥ 2L + 1 apart, and `s` and `−s` are ≥ 4L + 1 apart.
-   - `w ≈ 2^248.70`, so the draw interval `w − 2L ≈ 2^247.3` values, well above 2^200.
-4. Secret cell order: a permutation `π` of `0..78` by Fisher–Yates. For `i = 78 … 1`: `k = draw("perm/" + i, x ≤ i)` on the low byte of the draw, masked to the bit length of `i`, then swap `π[i]` and `π[k]`.
-5. Value: `s_j = cell(π(j−1)).lo + L + x`, with `x = draw("scalar/" + j, x < w − 2L)`, for `j = 1..79`.
+   - `w ≈ 2^248.18`, so the draw interval `w − 2L` has about 2^245 values, well above 2^200. The self-test asserts `w − 2L > 2^200`.
+4. Secret cell order: a permutation `π` of `0..112` by Fisher–Yates. For `i = 112 … 1`: `k = draw("perm/" + i, x ≤ i)` on the low byte of the draw, masked to the bit length of `i`, then swap `π[i]` and `π[k]`.
+5. Value: `s_j = cell(π(j−1)).lo + L + x`, with `x = draw("scalar/" + j, x < w − 2L)`, for `j = 1..113`.
 6. The constants `L`, `U.lo`, `w` and `w − 2L` are precomputed and re-checked at start-up with libsecp256k1 scalar operations (`pqsb_selftest`).
 7. Self-check after derivation:
-   - sort all 158 values `±s_j`;
+   - sort all 226 values `±s_j`;
    - assert every gap is > 2L and every `s_j ≤ (q−1)/2`;
    - abort if any check fails.
 
@@ -163,85 +173,113 @@ Every ± window must be disjoint from every other one, including across the `q/2
 
 - Opening: `Σ_j = DER(r, s_j) || 0x01`. This is always exactly 60 bytes: `30 39 02 15 <r:21> 02 20 <s_j:32> 01` (DER body 57 bytes).
   - `s_j ∈ [2^248 − 1, 2^255)`, so its minimal DER payload is exactly its 32-byte big-endian form: top byte < 0x80, and a `00` top byte only when the next byte is ≥ 0x80. Assert this.
-  - The public mainnet openings (§10) have this exact header.
+  - The public mainnet openings and the upstream vector (§10) have this exact header.
 - Commitment: `C_j = HASH160(Σ_j)` (20 bytes).
 - Tag: `tag_j = SHA256(Σ_j)` (32 bytes). Note that `C_j = RIPEMD160(tag_j)`.
 
 ### 3.5 Script order
 
-The commitments are pushed as `<C_79> … <C_1>`, so `C_1` is on top. The pool index `j−1` (0-based depth from the top of the pool) refers to `C_j`. The secret cell order (§3.3.4) keeps the script order unrelated to scalar magnitude.
+The commitments are pushed as `<C_113> … <C_1>`, so `C_1` is on top. The pool index `j−1` (0-based depth from the top of the pool) refers to `C_j`. The secret cell order (§3.3.4) keeps the script order unrelated to scalar magnitude.
 
-## 4. Witness script (1,985 bytes, 201 counted ops)
+## 4. Witness script (2,686 bytes, 201 counted ops)
 
-The builder must generate the depths by simulating the stack (§4.4) and assert they equal the formulas below. Minimal pushes: small ints 1..16 as `OP_1..OP_16`, others as a 1-byte push. Depths are 0-based from the top.
+The builder generates every stack depth by simulating the stack (`src/script.c`) and fails unless the result has exactly these byte and op counts. Minimal pushes: 0 as `OP_0`, 1..16 as `OP_1..OP_16`, 17..127 as a 1-byte push, 128..255 as a 2-byte push. Depths are 0-based from the top.
 
 ```
-<C_79> ... <C_1>                                   # pool, 79 × 21 bytes
-# pinned positions i = 1..4
-<N+2i-2> OP_PICK OP_ROLL                           # copy index, take commitment out
-<N+2i>   OP_PICK OP_HASH160 OP_EQUALVERIFY         # opening Σ_i matches it
-<N+2i-3> OP_ROLL [<i-1> OP_ADD] OP_ROLL            # index again (+i-1), take the pin commitment
-<N+2i+1> OP_ROLL OP_RIPEMD160 OP_EQUALVERIFY       # tag matches pin commitment
-# unpinned positions ℓ = 5..9
-<N+3ℓ-c-3> OP_ROLL OP_ROLL
-<N+3ℓ-c-2> OP_PICK OP_HASH160 OP_EQUALVERIFY
-OP_2DROP × 33                                      # drop the 66 unused commitments
-# ECDSA blocks ℓ = 1..9
-OP_OVER OP_3 OP_PICK OP_CHECKSIGVERIFY             # (Σ, A) at context ℓ-1
-OP_3 OP_PICK OP_SIZE <D_ℓ> OP_EQUALVERIFY          # |T| == D_ℓ
-OP_OVER OP_CHECKSIGVERIFY                          # (T, B) at context ℓ-1
+<C_113> ... <C_1>                                  # pool, 113 × 21 bytes
+# 11 events in the order of §4.2
+#   tag check of a group:
+<depth> OP_ROLL   (once per position of the group)  # fetch the group's witness numbers
+OP_3DUP OP_SUB OP_SUB        (group of 3)           # joined number, the numbers stay as copies
+OP_2DUP OP_SUB OP_ABS        (group of 2)
+OP_ROLL                                             # take the tag's commitment out of the pool
+<depth> OP_ROLL OP_RIPEMD160 OP_EQUALVERIFY         # the witness tag is its RIPEMD160 preimage
+#   lookup of a position (its number is on top; the free position fetches it first):
+OP_ROLL                                             # take the commitment out of the pool
+<depth> OP_PICK OP_HASH160 OP_EQUALVERIFY           # opening Σ_ℓ matches it
+OP_2DROP × 51                                       # drop the 102 unused commitments
+# ECDSA blocks ℓ = 1..8
+OP_OVER OP_3 OP_PICK OP_CHECKSIGVERIFY              # (Σ, A) at context ℓ-1
+OP_3 OP_PICK OP_SIZE <D_ℓ> OP_EQUALVERIFY           # |T| == D_ℓ
+OP_OVER OP_CHECKSIGVERIFY                           # (T, B) at context ℓ-1
 OP_CODESEPARATOR
-OP_CHECKSIGVERIFY                                  # (Σ, B) at context ℓ
-OP_CHECKSIGVERIFY                                  # (T, A) at context ℓ
-<P_ord> OP_CHECKSIG                                # ordinary signature at context 9
+OP_CHECKSIGVERIFY                                   # (Σ, B) at context ℓ
+OP_CHECKSIGVERIFY                                   # (T, A) at context ℓ
+<P_ord> OP_CHECKSIG                                 # ordinary signature at context 8
 ```
 
-`[<i-1> OP_ADD]` is omitted for i = 1. With N = 79, c = 4:
-
-| Step | Depths |
-|---|---|
-| Pins i = 1..4 | `(79,81,78,82) (81,83,80,84) (83,85,82,86) (85,87,84,88)` |
-| Unpinned ℓ = 5..9 | `(87,88) (90,91) (93,94) (96,97) (99,100)` |
-
-These values match the mainnet script in §10.
+The script is byte for byte the one upstream's `script_of()` builds (§10).
 
 ### 4.1 Resource counts (must assert)
 
 | Part | Bytes | Counted ops |
 |---|---|---|
-| 79 commitment pushes | 1,659 | 0 |
-| 9 selections + 4 pins | 123 | 68 |
-| 33 × OP_2DROP | 33 | 33 |
-| 9 ECDSA blocks | 135 | 99 |
+| 113 commitment pushes | 2,373 | 0 |
+| 3 tag checks + 8 lookups | 107 | 61 |
+| 51 × OP_2DROP | 51 | 51 |
+| 8 ECDSA blocks | 120 | 88 |
 | `<P_ord>` + OP_CHECKSIG | 35 | 1 |
-| **Total** | **1,985** | **201** |
+| **Total** | **2,686** | **201** |
 
-### 4.2 Address
+The script uses all 201 operations Bitcoin allows.
 
-P2WSH: `scriptPubKey = OP_0 <SHA256(witnessScript)>`, encoded as a bech32 `bc1q…` address (62 characters).
+### 4.2 Schedule and joins
 
-### 4.3 Witness stack (51 items incl. script)
+Positions are tied in three groups. A group's witness numbers are fetched once, joined into one number that selects the group's tag commitment, and kept as copies above the pool for the group's lookups.
+
+| Group | Positions (copy 0 first) | Joined number |
+|---|---|---|
+| A | 7, 2, 1 | `w₇ − w₂ + w₁` |
+| B | 6, 3 | `\|w₆ − w₃\|` |
+| C | 5, 4 | `\|w₅ − w₄\|` |
+
+Events in script order (schedule `AllBlCllllf`); `above` is the number of copies left above the pool when the event takes its commitment:
+
+| # | Event | Above |
+|---|---|---|
+| 1 | tag check A | 3 |
+| 2 | lookup position 1 | 2 |
+| 3 | lookup position 2 | 1 |
+| 4 | tag check B | 3 |
+| 5 | lookup position 3 | 2 |
+| 6 | tag check C | 4 |
+| 7 | lookup position 4 | 3 |
+| 8 | lookup position 5 | 2 |
+| 9 | lookup position 6 | 1 |
+| 10 | lookup position 7 | 0 |
+| 11 | lookup position 8 (free) | 0 |
+
+- **Witness number of a position:** `w_ℓ = depth of its commitment in the pool when it is taken + above`. So `w − depth` is `(2, 1, 2, 3, 2, 1, 0, 0)` for positions 1..8.
+- **A tag check accepts** when `joined number − above` is the pool depth of the commitment the tag opens.
+- The largest number is 116, so every number is one byte, or the empty vector for 0.
+
+### 4.3 Witness stack (45 items incl. script)
 
 Listed bottom → top, i.e. in serialization order:
 
 ```
 sig_ord
-group 9 … group 5:      T_ℓ  A_ℓ  Σ_ℓ  B_ℓ  j_ℓ
-group 4 … group 1:  tag_ℓ  T_ℓ  A_ℓ  Σ_ℓ  B_ℓ  j_ℓ
+tag_A  tag_B  tag_C
+position 8 … position 1:   T_ℓ  A_ℓ  Σ_ℓ  B_ℓ  w_ℓ
 witnessScript
 ```
 
-- `j_ℓ` is the 0-based pool depth at the time of selection, encoded as a **minimal script number**: depth 0 is the empty vector; 1..78 is one byte.
-- `T_ℓ` is exactly `D_ℓ` bytes, `Σ_ℓ` is 60 bytes, `A_ℓ` and `B_ℓ` are compressed keys (33 bytes), `tag` is 32 bytes, and `sig_ord` is ≤ 72 bytes.
+- `w_ℓ` is a **minimal script number**: 0 is the empty vector; 1..116 is one byte.
+- `T_ℓ` is exactly `D_ℓ` bytes, `Σ_ℓ` is 60 bytes, `A_ℓ` and `B_ℓ` are compressed keys (33 bytes), a tag is 32 bytes, and `sig_ord` is ≤ 72 bytes.
 - Every item is ≤ 80 bytes, which meets standard P2WSH policy.
 
-### 4.4 Pool rule (selection semantics)
+### 4.4 Script picks (selection semantics)
 
 - **Pool:** the ordered list of remaining commitments, top first.
-- **Position ℓ:** removes the entry at pool depth `j_ℓ` (the selected entry `e_ℓ`).
-- **Pinned position i:** after that removal, also removes the entry now at depth `j_i + (i − 1)`. That is the pin entry `π_i`, opened by its tag.
-- **End of the positions:** 13 entries have been removed and 66 remain.
-- **The script accepts only if:** every `e_ℓ` is opened by `Σ_ℓ`, every `π_i` by `tag_i`, and all ECDSA blocks pass.
+- **Lookup of position ℓ:** removes the entry at pool depth `w_ℓ − above` (the selected entry `e_ℓ`).
+- **Tag check of a group:** removes the entry at pool depth `joined number − above` (the tag entry), opened by its tag `SHA256(Σ)`.
+- **End of the events:** 11 entries have been removed and 102 remain.
+- **The script accepts only if:** every `e_ℓ` is opened by `Σ_ℓ`, every tag entry by its tag, and all ECDSA blocks pass.
+- `pqsb_pool_run` (`src/pool.c`) is this rule on commitment indices; it reads no secret.
+
+### 4.5 Address
+
+P2WSH: `scriptPubKey = OP_0 <SHA256(witnessScript)>`, encoded as a bech32 `bc1q…` address (62 characters).
 
 ## 5. Transaction template and digests
 
@@ -260,11 +298,11 @@ witnessScript
   - The signed transaction is persisted before broadcast. Retries rebroadcast the same bytes.
   - No RBF or fee bumping by re-signing. Choose the fee before signing; default to the "fastest" estimate.
 
-### 5.2 Digests z₀..z₉ (BIP143, SIGHASH_ALL)
+### 5.2 Digests z₀..z₈ (BIP143, SIGHASH_ALL)
 
 - `z_k` is the BIP143 sighash with `scriptCode = witnessScript[after the k-th OP_CODESEPARATOR …]`, serialized with its varint length.
   - `z_0` uses the full witness script.
-  - The ordinary signature is computed over context 9, so it signs `z_9`.
+  - The ordinary signature is computed over context 8, so it signs `z_8`.
 - Each ECDSA block ℓ checks four pairs:
 
 | Signature | Key | Context | Digest |
@@ -281,15 +319,16 @@ witnessScript
 | Mode | Varies | In proof model | Use |
 |---|---|---|---|
 | `opreturn` (default) | 32-byte ρ in the last output | **yes, if every try uses a fresh uniform ρ** (paper §4.3, App. D.1) | all real spends |
-| `locktime` | `nLockTime ∈ [500,000,000, 500,000,000 + 2^29)`, then `nSequence = 0x80000000 \| k` | no (paper Remark 3, "unverified") | parsing / vector tests only |
+| `locktime` | `nLockTime ∈ [500,000,000, 500,000,000 + 2^29)`, then `nSequence = 0x80000000 \| k` | no | parsing / vector tests only |
 
 - **What the proof assumes:** a fresh uniform 256-bit nonce per try, and "the failed rounds release nothing, and their nonces stay hidden" (paper §3.4).
+- **Why not the locktime.** The revised paper (Remark 3) gives a near-collision attack on PQSB-segwit when the nonce is a predictable locktime: it exceeds the bound by about 15.9, 11.9, 7.9 and 3.9 bits at levels 64, 72, 80 and 88, and "uniform 256-bit OP_RETURN nonces eliminate this attack". The upstream signer still grinds the locktime; we never do. The cost is one more output (43 bytes) and more hashing per try.
 - **How ρ is generated (decision 2026-12-06):** `ρ_c = SHA256(k ‖ c)`, where `k` is a random 32-byte nonce key per search and `c` is the try counter as 8 bytes big-endian.
   - The message is 40 bytes, so it is one SHA-256 compression: one more per try than a plain counter, about one in ten.
   - The released ρ reveals neither `k`, nor `c`, nor the nonce of any failed try.
   - The nonces are pseudorandom, not truly uniform as the paper assumes. The gap is the standard assumption that SHA-256 with a secret 256-bit prefix and a fixed-length input is a PRF.
   - `k` comes from the system CSPRNG, is never stored, never leaves the WASM heap and the GPU, and is wiped on a hit, on cancel and on error. A search that stops restarts with a new `k`: the search has no memory.
-  - Rejected alternative: `base ⊕ c`. The released ρ would reveal every failed nonce, about 2.5 bits about the position of each unopened scalar over a level-80 search. We know no attack from it, but it is outside the proof. The bench kernel still uses it and must not be reused for production (§11).
+  - Rejected alternative: `base ⊕ c`. The released ρ would reveal every failed nonce, and each failed nonce tells a little about where the unopened scalars are not. We know no attack from it, but it is outside the proof. The bench kernel (`bench/webgpu`) still uses it and must not be reused for production.
 - The nonce output is last, so `hashOutputs` has a fixed midstate and only its tail changes per try.
 
 ## 6. Signing (search)
@@ -304,22 +343,23 @@ For position ℓ with challenge `d = d_ℓ` and length window `[lo, hi]` from `D
 
 ### 6.2 Candidate acceptance for one nonce
 
-1. **Early reject.** Compute `d_1` first: it is the strictest test (D₁ = 56 → hit chance ≈ 2^−31 per entry). Then compute `d_2..d_9` in order and stop at the first miss.
-2. **Distinct entries.** Each position yields a matched entry `e_ℓ`, and the 9 entries must be distinct.
-3. **Pool feasibility.** Simulate §4.4 with the honest choice. Each pinned position i needs the entry at depth `depth(e_i) + i − 1` after the removal to exist, and that entry must not be any `e_m` for a later position m.
-4. **Arrangement count.** It must equal μ = 120 (§6.3). Drop the candidate otherwise (≈5% are dropped).
+1. **Early reject.** Compute `d_1` first: it is the strictest test (D₁ = 56 → hit chance ≈ 2^−31 per entry). Then compute `d_2..d_8` in order and stop at the first miss.
+2. **Distinct entries.** Each position yields a matched entry `e_ℓ`, and the 8 entries must be distinct.
+3. **Tags.** Choose the tag entry of each group (`pqsb_pool_solve`): entries that are not openings, such that the script's picks of §4.4 succeed. The search tries candidates in the upstream signer's order and takes the first that fits. If no tags fit, drop the candidate.
+   - Group C has no other tag check between its own and its last lookup, so it has at most one candidate for each case of which of its lookups sit below the tag. Groups A and B try every entry left that is not an opening.
+4. **Arrangement count.** It must be at most the cap, 1 (§6.3). Drop the candidate otherwise.
 5. **Keys.** Build `A_ℓ` and `B_ℓ` (§6.4). If either is the point at infinity, drop the candidate (probability ≈ 2^−250).
 6. **The release rule is public.** Steps 2–4 read only the commitment indices that the released spend shows. No other filter may depend on the secret scalars, and the first accepted candidate is the one released: never choose among several hits.
 
-Measured over random matches (`tests/test_pool.c`), against the paper: entries distinct 0.622 (exact 0.6233), pool feasible 0.609 (paper's W: 0.6080), 120 arrangements 0.950 (paper's sampled f ≈ 0.95). So about 36% of the nonces that match all nine positions are released.
+Measured on 2,000 random draws of 8 distinct entries (`tests/test_pool.c`), against the upstream Python on the same draws: no tags fit 0.489 (upstream 0.488), kept at cap 1 0.325 (upstream 0.327; the paper's sampled figure is 0.327). Tags and numbers are identical to upstream's on every draw.
 
 ### 6.3 Arrangement count (forger's variants)
 
-- **Known to the forger:** the 9 opened entries `{e_ℓ}` and the 4 tagged entries `{π_i}`.
-- **Count `X`:** the ordered 4-tuples `(o_1..o_4)` of distinct opened entries such that simulating §4.4 with `o_i` at pinned position i makes every pin land on a tagged entry that is still in the pool. Any of the remaining 5 opened entries may go to positions 5..9; their pool depths are free.
-- **Arrangements:** `X · 5!`.
-- **Release rule:** release only if `X == 1`, i.e. the honest tuple is the only one.
-- **Cost:** 9·8·7·6 = 3,024 tuples, each simulated in O(13) steps. This is cheap and runs only on candidate hits.
+- **Known to the forger:** the 8 openings and the 3 tags of the released spend.
+- **Count:** the ways to place the 8 openings at the 8 positions in any order, and the 3 tags at the 3 groups in any order, such that the script's picks of §4.4 succeed (`pqsb_pool_arrangements`). The spend itself is one of them. An opening's own tag is no use to a forger, since every opening is needed at a position.
+- **Release rule:** release only if the count is 1, i.e. the spend is the only arrangement.
+- **Cost:** a depth-first search over the 11 events that stops at the first second arrangement. It is cheap and runs only on candidate hits.
+- `tests/test_pool.c` checks it against a brute-force count over every order and aim.
 
 ### 6.4 Witness construction for position ℓ
 
@@ -328,8 +368,8 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 - `t = |d_ℓ + e·s|`, and `T_ℓ = DER(r, t) || 0x01` (length is exactly `D_ℓ`).
 - `A_ℓ = r⁻¹·(e·s·κ − z1)·G`.
 - `B_ℓ = r⁻¹·(−e·s·κ − z0)·G`.
-- `Σ_ℓ = opening(e_ℓ)`, `tag_i = SHA256(Σ_(π_i))`, and `j_ℓ` is the pool depth.
-- Finally, sign `z_9` with `k_ord` (RFC6979, low-s) to get `sig_ord || 0x01`.
+- `Σ_ℓ = opening(e_ℓ)`, the tag of a group is `SHA256(Σ)` of its tag entry, and `w_ℓ` is the witness number of §4.2.
+- Finally, sign `z_8` with `k_ord` (RFC6979, low-s) to get `sig_ord || 0x01`.
 
 ### 6.5 Mandatory verification before persisting
 
@@ -339,13 +379,13 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
    - runs full ECDSA checks (BIP66 strict DER, then `secp256k1_ecdsa_verify`, which requires low-s) and minimal-number rules;
    - the witness must pass.
 2. **Negative check:** the same witness with the payment output reduced by 1 sat must fail.
-3. **Arrangements on the final witness:** recount from the serialized witness; it must be 120.
+3. **Arrangements on the final witness:** read the entries and tags back from the serialized witness, re-run the script's picks, require the released numbers, and recount; the count must be 1.
 4. **Persist, then broadcast:** persist `{signedTxHex, txid}` first, then broadcast.
 
 - **All of this is offline.** A signed spend shows the openings, so the first node that sees it counts as the broadcast. Never send it to a third-party node for a "test" before it is persisted.
 - **Where it runs:** steps 1–3 are `pqsb_release_check` (`release.c`), called on every hit before the core reports it. A failure wipes the session and returns `PQSB_ERR_VERIFY`; nothing is released.
 - **Bitcoin Core is the reference, at test time.** `tools/regtest.sh` funds a vault on regtest, spends it through the public API, and requires `testmempoolaccept` (policy), a mined block (consensus), the same txid and weight, and a rejection of the −1 sat variant. It must pass before any release.
-- **Second independent stack, at test time.** `tests/wasm_api.test.mjs` drives the WASM exports and re-verifies the spend with `bitcoinjs-lib` (parsing, txid, weight, the ten BIP143 digests) and `tiny-secp256k1` (all 37 ECDSA checks).
+- **Second independent stack, at test time.** `tests/wasm_api.test.mjs` drives the WASM exports and re-verifies the spend with `bitcoinjs-lib` (parsing, txid, weight, the nine BIP143 digests) and `tiny-secp256k1` (all 33 ECDSA checks); every tag and opening has to hash to a commitment of the script.
 
 ## 7. GPU filter interface (job contract)
 
@@ -353,30 +393,57 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 
 | Step | Where | Rate per nonce |
 |---|---|---|
-| nonce `ρ_c` (1 compression), `hashOutputs` with it, then `z_0`, `z_1` (≈ 9 compressions from midstates) | GPU | every nonce |
-| `d_1 = 2(z_1 − z_0) mod q`, distance test against 158 signed scalars at D₁ | GPU | every nonce |
-| positions 2..9, distinctness, pool, arrangements, keys | C (WASM) | ≈ 79·2^−31 ≈ 2^−24.7 of nonces |
+| nonce `ρ_c` (1 compression), `hashOutputs` with it, then `z_0`, `z_1` (9 compressions in all for a single P2WPKH payment, 8 with a P2WPKH change output) | GPU | every nonce |
+| `d_1 = 2(z_1 − z_0) mod q`, search in 452 sorted intervals | GPU | every nonce |
+| positions 2..8, distinctness, tags, arrangements, keys | C (WASM) | ≈ 113·2^−31 ≈ 2^−24.2 of nonces at level 80 |
 | witness, interpreter, persist | C (WASM) | once |
 
-### 7.2 Job buffers (written by the C core, read by WGSL)
+### 7.2 Job buffer and kernel shape
 
-- SHA-256 midstates and tail blocks for `hashOutputs`, `z_0` and `z_1`, with the byte offset of the nonce.
-- The nonce key `k` (32 bytes, **secret until the search ends**) and the counter range for this dispatch.
-- Sorted signed scalars `±s_j` (**secret**) and the D₁ window `[lo, hi]`.
-- `q` as 8 × u32 limbs.
-- Output: an append buffer of candidate counters, capped per dispatch.
+The core writes one flat buffer of 7,374 u32 words (`src/gpujob.h`), bound as a read-only storage buffer:
+
+| Words | Content |
+|---|---|
+| 0, 1 | layout version (1), number of intervals (452) |
+| 2..9 | nonce key `k`, **secret until the search ends** |
+| 10..53, 54..97, 98..141 | hash descriptors of `hashOutputs`, `z_0`, `z_1` |
+| 142.. | 452 interval lows, then 452 highs, 8 words each (**secret**) |
+
+- **Hash descriptor:** the SHA-256 midstate just before the block that holds the inserted 32-byte value (the nonce, or `hashOutputs`), the number of tail blocks (1 or 2), the byte offset of the value, and the tail blocks with padding.
+- **Intervals:** the values of `d_1` that match position 1. For each of the 226 sorted centres `u` (the signed scalars), `[u − hi, u − lo]` and `[u + lo, u + hi]` with the D₁ window `[lo, hi]`. They are disjoint, ascending and never wrap around `q`, so the kernel does one binary search.
+- **Shape.** The offset and block count of the three descriptors depend only on the sizes of the outputs. `ts/kernel.ts` generates the WGSL for one shape (`kernelSource(shape)`): where the value goes is fixed in the source, and the job words are read in place. A single P2WPKH payment is shape `42/2 53/2 3/1`; payment plus P2WPKH change is `9/1 53/2 3/1`.
+- **Why per shape (Adreno, measured on a Galaxy S25 Ultra):** a kernel that placed the value at run time ran at 6.5 M tries/s; the shape-specific one runs at 66–72 M. Two more rules the kernel keeps for that driver:
+  - no module-scope variables, no mutable arrays, no dynamic index into a local array (they gave wrong hashes in `search`, right ones in `probe`);
+  - every hash keeps a branch on a job word around its second block (`if (job[base + 8] == 2u)`), which the compiler cannot fold. Seven compressions in one straight chain crash the Adreno shader compiler.
+- Output: a list of candidate counters, capped at 1,024 per dispatch, with the count of hits found. An overflow makes the worker redo the range in smaller dispatches.
 
 ### 7.3 Rules
 
-- **C re-checks every candidate** from the counter alone (§6.2–6.5). Candidates are hints, never trusted.
+- **C re-checks every candidate** from the counter alone (§6.2–6.5). Candidates are hints, never trusted. A candidate that does not even match position 1 is a GPU fault (`PQSB_GPU_MISMATCH`).
 - **Secrets stay in memory only:** WASM heap and GPU buffers. Never write them to disk, logs, IndexedDB, `postMessage` to the main thread, or the console. Zeroize the WASM heap regions and overwrite and destroy the GPU buffers on finish, cancel or error.
 - **No checkpoint.** The search has no memory, so a stopped search restarts with a new nonce key (§5.3) and loses nothing. Nonce material is never written to disk.
 - **Foreground only:** the search runs while the app is visible with the screen kept on. The WebView is throttled in the background, so a hidden app pauses the search.
 - **CPU fallback:** N Web Workers, each with its own WASM instance and its own nonce key, running `pqsb_spend_search`. Independent keys need no counter coordination and no `SharedArrayBuffer`. The first worker to report a hit wins; the others are ended.
+- **Dispatch.** Counters are processed in order, so the first accepted spend is the one released. Two dispatches are kept in flight, sized to about 100 ms each from the measured rate.
+
+### 7.4 GPU self-test and faults
+
+Before every search, on the kernel of the spend's own shape (`pqsb_gpu_selftest_begin` with the spend's outputs; fixed public test keys at level 64 and a fixed nonce key):
+
+1. **Known answer:** SHA-256 of a fixed block.
+2. **Probe:** for 64 counters the kernel returns `d_1`, its match flag and a digest of the interval table; the core compares them with its own values.
+3. **Exact hit list:** the kernel searches 4,096 counters; the core requires exactly its own list of position-1 hits (about ten).
+
+During a search:
+
+- the probe is repeated on the real job at the start and every 30 s;
+- a candidate that fails position 1 in the core, or far fewer candidates than expected (below a quarter, once 40 are expected), is a fault.
+
+Any fault ends the GPU search with `GPU_FAULT`; the client continues on CPU workers with new nonce keys. `ts/tests/service.test.ts` simulates three faults: a bogus hit in the self-test, no hits in a search, and a bogus hit in a search.
 
 ## 8. Fees and sizes
 
-- **Spend weight:** about 4,412 WU (1,103–1,104 vB) with 1 P2WPKH payment output plus the nonce output, no change. The paper's bound of 4,411 WU (App. C) is for D₁ = 55; each level below adds 1 WU. Bitcoin Core reports 1,104 vB for our regtest spends at levels 64 and 72.
+- **Spend weight:** at most 4,889 WU (1,223 vB) at level 80 with 1 P2WPKH payment output plus the nonce output, no change; each level below adds 1 WU. Bitcoin Core reports 1,223 vB for our regtest spends at levels 64, 72 and 80. The earlier lock was 1,104 vB.
   - P2WSH or P2TR payment: +12 vB.
   - Change output: +31 vB (P2WPKH) or +43 vB (P2WSH).
   - The builder computes the exact size from the serialization. Do not estimate it.
@@ -399,11 +466,29 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
    - A stuck spend is rebroadcast byte for byte, or bumped by a child transaction (CPFP) from the payment output. It is never re-signed.
    - The lock is secure if either the hash-based construction or ECDSA holds (paper §8.3): a forger needs both the level's work and a forged ordinary signature.
 4. **Limits.**
-   - The levels are classical bounds on a forger working inside the in-flight window. The paper's scale estimate ("not a proof") is ~1,060 blocks of the network's hashing, about 3,300 BTC of block rewards, at 88 bits.
-   - By the same method, **80 bits is about 4 blocks, about 13 BTC** (our calculation). The UI cap at the default level must stay well below that, and larger amounts use level 88.
+   - The levels are classical bounds on a forger working inside the in-flight window. The paper's scale estimate ("not a proof", given for the earlier lock) is ~1,060 blocks of the network's hashing, about 3,300 BTC of block rewards, at 88 bits.
+   - By the same method, **80 bits is about 4 blocks, about 13 BTC** (our calculation, not redone for the revised paper). The UI cap at the default level must stay well below that, and larger amounts use level 88.
    - The paper has "not formally established when a security level is sufficient", and signing time has high variance.
 
-## 10. Public test vectors (chain data only)
+## 10. Test vectors
+
+### 10.1 Upstream vectors for this lock
+
+Made by `tools/tags_vectors.py`, which runs Espresso Systems' Python (`qsb2/p2wsh_tags.py`, commit `3580b12`). The C core shares no code with it.
+
+- **`tests/vectors/tags_spend.hex`:** a whole spend that the upstream code found, signed and serialized. It is level 80's layout at test lengths (59 bytes at every position).
+  - `tests/test_upstream.c` rebuilds the script from its commitments byte for byte (2,686 B, 201 ops), passes the witness through our interpreter (33 ECDSA checks), reproduces its tags and numbers with our signer rules, and counts 1 arrangement.
+- **`tests/vectors/tags_pool.inc`:** 2,000 random draws of 8 openings out of 113 with upstream's result for each: whether tags fit, which tags and numbers, and the arrangement count.
+  - `tests/test_pool.c` requires the same result on every draw.
+- **No mainnet vector yet.** We have not tested against a mined spend of this lock.
+
+### 10.2 Bitcoin Core (regtest)
+
+`tools/regtest.sh` with Bitcoin Core 32.1, 2026-12-09: level 64 through the C tool, levels 72 and 80 through the worker stack (WASM core + WebGPU filter). Each run requires `testmempoolaccept`, a mined block, the same txid and weight (vsize 1,223), a refusal of the wrong funding output and a rejection of the −1 sat variant. All pass.
+
+### 10.3 Mainnet spend of the earlier lock (chain data)
+
+Kept as a check of the interpreter, the BIP143 digests and the serializer against a transaction Bitcoin accepted. The lock itself is no longer built here.
 
 - **88-bit lock with pins:**
   - funding `0f48e4ae9a71dc1848fe33c69057a09d33b640bb22e38e91bcf74565cc14266a:11`, 31,614 sats;
@@ -411,26 +496,30 @@ With `s = s_(e_ℓ)` and the matched sign `e`, let `z1 = z_(ℓ−1)` and `z0 = 
 - **What we observed (mempool.space API, 2026-12-06):**
   - 51 witness items; script 1,985 bytes; weight 4,238; version 2;
   - `nLockTime = 873,553,473`, `nSequence = 0x8000045e` (locktime nonce mode);
-  - item sizes match §4.3, with `T_1` of 55 bytes and the top index `0x4c` (76);
-  - decoded script depths match §4 exactly;
+  - `T_1` of 55 bytes;
   - one P2WPKH output, 29,494 sats.
-- **Tests (`tests/test_mainnet.c`):**
-  1. Parse the spend.
-  2. Rebuild the script from its 79 commitments and `P_ord`: the bytes must be identical and its hash must equal the funding output.
-  3. The interpreter (`verify.c`) accepts the witness, and all 37 ECDSA relations hold.
-  4. Our pool rule reproduces the released depths and pins, and the arrangement count is 120.
-  5. Mutations must be rejected: amount −1 sat, two tags swapped, an index moved, `A` and `B` exchanged, a `T` padded by one byte.
-  6. Our serializer reproduces the raw transaction byte for byte, and our txid matches.
-- **Second public vector (no pins):** spend `aa73b4816285c47069c989753a756c0afe24924a7140fd4456d8c1459e3bc8b7`. Use it for parser robustness only; that layout is not built.
+- **Tests (`tests/test_mainnet.c`):** the interpreter (`verify.c`) accepts the mined witness, and our serializer reproduces the raw transaction and its txid byte for byte.
 
-## 11. Open items
+## 11. Measurements (2026-12-09)
 
-- External cryptographic review of §3 (our derivation) and §6.3 (arrangement count), before mainnet with real value.
-- The production WGSL kernel is not written yet. The bench kernel uses `base ⊕ c`, not the nonce of §5.3, and has no job export from the C core.
-- The TS worker is not written yet; it owes the funding check of §0.2.
-- WASM size: `pqsb.wasm` is 1.38 MB, mostly libsecp256k1 precomputed tables. A smaller table is a size/speed trade to measure.
-- Paper caveats we inherit: f is only sampled; App. C (pins) is not machine-checked nor independently reviewed; the Lean proofs do not cover the tag chains; levels 64 and 72 are marked open upstream; the script does not check the tag length, so pins rely on RIPEMD160 preimage resistance.
-- Quantum cost of the levels (Grover, about half the bits) is stated by the paper only for 91 bits and at rest.
+Level 80, one P2WPKH payment, through the worker (Web Worker + WASM core + WebGPU filter). Every spend was verified in the page by `bitcoinjs-lib` and `tiny-secp256k1`.
+
+| Device | Kernel rate | Warm-up | Spend time (search to signed tx) |
+|---|---|---|---|
+| Galaxy S25 Ultra (Adreno 8xx), Chrome 158 | 72 M tries/s; 74–76 M with a change output | 0.1–0.6 s | 8 spends: 0.85–7.25 s, mean 4.0 s |
+| Desktop RTX 40 (D3D12), VS Code browser | 984 M tries/s | 9.6 s (shader compile, every page load there) | 6 spends: 0.13–0.82 s |
+
+- The 8 phone spends took 1.47 times the expected tries by chance; at 65–70 M tries/s the expected search is about 2.7 s.
+- The phone lowers its GPU clock from 1,200 to 832 MHz after about a minute of full load (measured on the earlier lock: 55 → 24–36 M tries/s). Level 80 ends before that; level 88 (2^35.46 tries, about 15–25 minutes at those rates) does not, and was not run on the phone.
+- Not measured: iOS, the app's own WebView with this lock, low-end Android GPUs.
+
+## 12. Open items
+
+- External cryptographic review of §3 (our derivation), §6.2–§6.3 (tags and arrangement count) and §5.3 (nonce), before mainnet with real value.
+- No mainnet spend of this lock by this core yet; no vector from a mined spend of it (§10.1).
+- Paper caveats we inherit, as reported from the revised paper and its repository: the kept fraction (0.327) is sampled, not proved; the Lean development covers the pool rule and the resource counts only in part; the composition and the argument that `OP_ROLL` cannot reach outside the pool are not machine-checked; upstream ran no spend above level 80 with this lock on mainnet. The script does not check the tag length, so tags rely on RIPEMD160 preimage resistance.
+- The scale estimate of §9.4 was made for the earlier lock and has to be redone before the UI cap is set.
+- Quantum cost of the levels (Grover, about half the bits) is stated by the paper only at rest.
+- WASM size: `pqsb.wasm` is about 1.4 MB, mostly libsecp256k1 precomputed tables. A smaller table is a size/speed trade to measure.
 - Patent search before release.
-- License request to Espresso Systems is pending (GitHub issue #3 asks for MIT/Apache).
-- On-device rate measurements on Android and iOS, to set the level/time table shown to users.
+- App integration is not started: entity and migration, store and composable, UI, i18n, and the fee estimator's P2WSH output size (§8).

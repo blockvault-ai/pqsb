@@ -1,0 +1,58 @@
+pqsb-core: Quantum Vault (PQSB-segwit) for BlockVault
+======================================================
+
+This package implements the PQSB-segwit lock with tags over groups described in
+"Practical Quantum Safe Bitcoin: Introspection Signatures" (Espresso Systems, 2026).
+
+Parts derived from Espresso Systems' PQSB
+-----------------------------------------
+
+Repository: https://github.com/EspressoSystems/PQSB
+Commit:     3580b122962cca4089b92ae11cbd0ab1791682c5 (2026-12-08)
+File:       pqai-btc-everything/implementation-app/qsb2/p2wsh_tags.py
+
+The following files are C written for this package that follow the logic of that
+file (the schedule of tag checks and lookups, the joins, the script layout, the
+signer's choice of tags and the count of arrangements):
+
+  src/pool.c, src/pool.h       events(), run(), solve_tags(), arrangements()
+  src/script.c, src/script.h   script_of()
+  src/params.h                 the published parameters of the lock
+
+The following files hold data produced by running that Python, or run it:
+
+  tests/vectors/tags_spend.hex
+  tests/vectors/tags_pool.inc
+  tools/tags_vectors.py
+
+No file of that repository is included in this package. The paper and the
+explorer files of that repository are outside its MIT license and were used
+only as reading.
+
+Those parts are used under the MIT License:
+
+  Copyright (c) 2026 Espresso Systems
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+Third-party libraries (git submodules, unmodified)
+--------------------------------------------------
+
+  vendor/secp256k1   bitcoin-core/secp256k1 v0.8.0   MIT
+  vendor/mbedtls     Mbed TLS v3.6.8                 Apache-2.0

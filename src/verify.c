@@ -18,12 +18,16 @@ enum {
     OP_1 = 0x51,
     OP_16 = 0x60,
     OP_2DROP = 0x6d,
+    OP_2DUP = 0x6e,
+    OP_3DUP = 0x6f,
     OP_OVER = 0x78,
     OP_PICK = 0x79,
     OP_ROLL = 0x7a,
     OP_SIZE = 0x82,
     OP_EQUALVERIFY = 0x88,
+    OP_ABS = 0x90,
     OP_ADD = 0x93,
+    OP_SUB = 0x94,
     OP_RIPEMD160 = 0xa6,
     OP_HASH160 = 0xa9,
     OP_CODESEPARATOR = 0xab,
@@ -182,6 +186,22 @@ static int pick_roll(vm *m, int roll) {
     return push(m, picked.data, picked.len);
 }
 
+/* Copies the top `count` elements, in order, onto the stack. */
+static int dup_top(vm *m, size_t count) {
+    size_t base;
+    size_t i;
+    if (m->size < count) {
+        return 0;
+    }
+    base = m->size - count;
+    for (i = 0; i < count; i++) {
+        if (!push(m, m->st[base + i].data, m->st[base + i].len)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int step(vm *m, uint8_t opcode, size_t pc_after) {
     elem a;
     elem b;
@@ -193,6 +213,10 @@ static int step(vm *m, uint8_t opcode, size_t pc_after) {
     switch (opcode) {
     case OP_2DROP:
         return pop(m, &a) && pop(m, &b);
+    case OP_2DUP:
+        return dup_top(m, 2);
+    case OP_3DUP:
+        return dup_top(m, 3);
     case OP_OVER:
         if (m->size < 2) {
             return 0;
@@ -215,6 +239,19 @@ static int step(vm *m, uint8_t opcode, size_t pc_after) {
             return 0;
         }
         return push_num(m, x + y);
+    case OP_SUB:
+        if (!pop(m, &b) || !pop(m, &a) || !num_decode(&a, &x) || !num_decode(&b, &y)) {
+            return 0;
+        }
+        return push_num(m, x - y);
+    case OP_ABS:
+        if (!pop(m, &a) || !num_decode(&a, &x)) {
+            return 0;
+        }
+        if (x < 0) {
+            x = -x;
+        }
+        return push_num(m, x);
     case OP_RIPEMD160:
         return pop(m, &a) && pqsb_ripemd160(a.data, a.len, h) == PQSB_OK && push(m, h, 20);
     case OP_HASH160:

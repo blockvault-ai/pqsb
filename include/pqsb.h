@@ -1,8 +1,9 @@
 /*
  * pqsb-core: Quantum Vault (PQSB-segwit) for BlockVault.
  *
- * Independent clean-room implementation of the PQSB-segwit construction
- * described in "Practical Quantum Safe Bitcoin" (Espresso Systems, 2026).
+ * Independent implementation of the PQSB-segwit lock with tags over groups
+ * of "Practical Quantum Safe Bitcoin" (Espresso Systems, 2026). The script
+ * layout and the pool rules follow Espresso Systems' PQSB (MIT, see NOTICE).
  * See SPEC.md. Experimental and unaudited.
  *
  * This header is the whole surface the worker uses (SPEC.md 0.2). The
@@ -56,10 +57,10 @@ extern "C" {
 #define PQSB_SCRIPT_PUBKEY_LEN 34
 #define PQSB_TXID_LEN 32
 /* Enough for any spend this module builds. */
-#define PQSB_TX_MAX 4608
+#define PQSB_TX_MAX 5120
 
 /* GPU filter (SPEC.md 7): job buffer size, probe record size, probe counters. */
-#define PQSB_GPU_JOB_WORDS 5198
+#define PQSB_GPU_JOB_WORDS 7374
 #define PQSB_GPU_PROBE_WORDS 10
 #define PQSB_GPU_PROBE_MAX 64u
 #define PQSB_GPU_EXPECT_MAX 65536u

@@ -34,15 +34,15 @@ static void test_known_answer(const secp256k1_context *ctx) {
     }
     CHECK(pqsb_keys_derive(ctx, ikm, 80, &keys_a) == PQSB_OK);
     CHECK(keys_a.level == 80);
-    CHECK(equals_hex(keys_a.k_ord, 32, "3102c385bfabc01d1d28bec7216be8915b669ed9132639fdbca2637d9bbc0a12"));
-    CHECK(equals_hex(keys_a.s[0], 32, "505abf2b13515b365d2c04319857e5fff3fabf8b60765b6148c58692e971ce70"));
+    CHECK(equals_hex(keys_a.k_ord, 32, "6e3118bb50eccdfb788e2a9bf10fd63c6aad89c9a433f025ade3707c6e080768"));
+    CHECK(equals_hex(keys_a.s[0], 32, "2ce04f7d46c7c452eee89f1ea62962ef6e2725c176228ee6525b75b4f30c8f33"));
     CHECK(equals_hex(keys_a.s[PQSB_N - 1], 32,
-                     "70708c6d85aeb60741494410d7b6be62b57f7ae19200bcbc573c61855350967e"));
+                     "51fa2b8ab7cdd41b9970a1934fd15f6c8e01baec38f3e60df3fd9c3753eec691"));
 
     CHECK(pqsb_sha256(&keys_a.s[0][0], sizeof keys_a.s, digest) == PQSB_OK);
-    CHECK(equals_hex(digest, 32, "576acc2117f72bbf3d5beb8adbf670db29aa710f31b234a9d242a53def70de65"));
+    CHECK(equals_hex(digest, 32, "1930352e6504649699063783acf8e73c5055c095f36928f23969a3a8a45b3d14"));
     CHECK(pqsb_sha256(&keys_a.opening[0][0], sizeof keys_a.opening, digest) == PQSB_OK);
-    CHECK(equals_hex(digest, 32, "39e053e030072133712726e9479b78b0f8c8d7411ab76418dba7f308c9255466"));
+    CHECK(equals_hex(digest, 32, "1c874ecf3ab22965c6e25a0c64520d49c99ef55efc8dc611530ba11b36497425"));
 }
 
 static void test_public_parts(void) {
@@ -89,7 +89,7 @@ static void test_determinism_and_separation(const secp256k1_context *ctx) {
 }
 
 static void test_script_from_keys(void) {
-    static const uint8_t lengths[PQSB_H] = {56, 59, 59, 59, 59, 59, 59, 59, 59};
+    static const uint8_t lengths[PQSB_H] = {56, 59, 59, 59, 59, 59, 59, 59};
     static pqsb_script script;
     CHECK(pqsb_script_build(keys_a.commitment, lengths, keys_a.p_ord, &script) == PQSB_OK);
     CHECK(script.len == PQSB_SCRIPT_LEN && script.ops == PQSB_SCRIPT_OPS);
