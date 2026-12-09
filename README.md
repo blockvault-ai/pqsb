@@ -1,4 +1,4 @@
-# @blockvault/pqsb
+# @blockvault-ai/pqsb
 
 Post-quantum Bitcoin vaults that work on today's Bitcoin. A vault is a P2WSH
 output locked with PQSB-segwit (tags over groups), from Espresso Systems'
@@ -21,7 +21,7 @@ quantum attacker who sees it in the mempool, up to the vault's level.
 ## Install
 
 ```sh
-npm install @blockvault/pqsb
+npm install @blockvault-ai/pqsb
 ```
 
 Runtimes: browsers with module workers (WebGPU optional), Node 20.19+ (CPU).
@@ -35,11 +35,11 @@ app, so your bundler emits it and its WASM asset:
 
 ```js
 // pqsb.worker.js
-import '@blockvault/pqsb/worker';
+import '@blockvault-ai/pqsb/worker';
 ```
 
 ```js
-import { createPqsbClient } from '@blockvault/pqsb';
+import { createPqsbClient } from '@blockvault-ai/pqsb';
 
 const client = createPqsbClient(
   () => new Worker(new URL('./pqsb.worker.js', import.meta.url), { type: 'module' }),
@@ -52,13 +52,13 @@ serves the WASM from the wrong URL (production builds work either way):
 
 ```js
 // vite.config.js
-export default { optimizeDeps: { exclude: ['@blockvault/pqsb'] } };
+export default { optimizeDeps: { exclude: ['@blockvault-ai/pqsb'] } };
 ```
 
 ## Node
 
 ```js
-import { createNodeClient } from '@blockvault/pqsb/node';
+import { createNodeClient } from '@blockvault-ai/pqsb/node';
 
 const client = createNodeClient({ cpuWorkers: 4 });
 ```
@@ -67,9 +67,9 @@ Each worker is a `worker_threads` thread on the CPU. For a GPU under Node
 (Dawn's `webgpu` package), run the service in-thread with it:
 
 ```js
-import { createPqsbClient } from '@blockvault/pqsb';
-import { inlinePort } from '@blockvault/pqsb/inline';
-import { loadPqsbModule } from '@blockvault/pqsb/node';
+import { createPqsbClient } from '@blockvault-ai/pqsb';
+import { inlinePort } from '@blockvault-ai/pqsb/inline';
+import { loadPqsbModule } from '@blockvault-ai/pqsb/node';
 
 const client = createPqsbClient(() => inlinePort({ loadModule: loadPqsbModule, gpu }));
 ```

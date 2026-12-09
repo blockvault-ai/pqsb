@@ -35,7 +35,7 @@ Status: draft v0.2 (2026-12-09). Experimental, unaudited.
 
 ## 0.2 Worker boundary (app ⇄ pqsb worker)
 
-The app knows nothing about scripts, tags, nonces or digests. It runs one dedicated Web Worker (`@blockvault/pqsb`), which hosts the WASM core and the GPU. The app passes only what follows.
+The app knows nothing about scripts, tags, nonces or digests. It runs one dedicated Web Worker (`@blockvault-ai/pqsb`), which hosts the WASM core and the GPU. The app passes only what follows.
 
 | Request | App sends | Worker returns |
 |---|---|---|

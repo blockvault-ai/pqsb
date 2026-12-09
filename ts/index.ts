@@ -1,10 +1,10 @@
 /**
- * @blockvault/pqsb: post-quantum Bitcoin vaults (PQSB-segwit with tags over
- * groups, SPEC.md). Runtime entries:
- *   - browser: a module Worker that imports '@blockvault/pqsb/worker',
+ * @blockvault-ai/pqsb: post-quantum Bitcoin vaults (PQSB-segwit with tags
+ * over groups, SPEC.md). Runtime entries:
+ *   - browser: a module Worker that imports '@blockvault-ai/pqsb/worker',
  *     passed to createPqsbClient;
- *   - Node: createNodeClient from '@blockvault/pqsb/node';
- *   - in-thread: inlinePort from '@blockvault/pqsb/inline'.
+ *   - Node: createNodeClient from '@blockvault-ai/pqsb/node';
+ *   - in-thread: inlinePort from '@blockvault-ai/pqsb/inline'.
  */
 export type {
   PqsbClient,

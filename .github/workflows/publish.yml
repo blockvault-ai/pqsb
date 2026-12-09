@@ -49,9 +49,7 @@ jobs:
           npm run build
           npm test
 
-      # Trusted publishing (OIDC) once it is configured on npmjs.com; until
-      # then the NPM_TOKEN secret (first release only, delete it afterwards).
+      # Trusted publishing (OIDC): no token. Configured on npmjs.com for
+      # blockvault-ai/pqsb, workflow publish.yml, environment npm.
       - name: Publish with provenance
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
