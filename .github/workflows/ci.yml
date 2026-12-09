@@ -12,21 +12,43 @@ env:
   EMSDK_VERSION: 7.0.3
   BITCOIN_VERSION: "32.1"
   BITCOIN_SHA256: 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
+  GITLEAKS_VERSION: 8.28.0
+  GITLEAKS_SHA256: a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb
 
 jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: gitleaks over every commit
+        run: |
+          base="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${base}"
+          echo "${GITLEAKS_SHA256}  ${base}" | sha256sum -c -
+          tar xzf "${base}" gitleaks
+          ./gitleaks git --log-opts="--all" --redact --exit-code 1 .
+
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
 
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+
+      - name: Known vulnerabilities in runtime dependencies
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Native C suites
         run: |
@@ -34,7 +56,7 @@ jobs:
           cmake --build build/host -j
           ctest --test-dir build/host --output-on-failure
 
-      - uses: mymindstorm/setup-emsdk@v14
+      - uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
           version: ${{ env.EMSDK_VERSION }}
 
