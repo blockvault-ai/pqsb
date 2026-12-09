@@ -14,9 +14,20 @@ quantum attacker who sees it in the mempool, up to the vault's level.
 - One signed transaction leaves the module per call. Secrets stay inside the
   worker and are wiped.
 
-> Experimental. The construction and its parameters are described in
-> [SPEC.md](SPEC.md), with what is measured, what is inherited from the paper
-> and what is not covered. Read sections 9 and 10 before holding real funds.
+> Experimental, not audited. Read [safety](spec/09-safety.md) and
+> [open items](spec/12-open-items.md) before holding real funds.
+
+## Paper and specification
+
+- **Paper:** *Practical Quantum Safe Bitcoin: Introspection Signatures*,
+  Espresso Systems (revised Dec 2026), in
+  [EspressoSystems/PQSB](https://github.com/EspressoSystems/PQSB)
+  (`Paper/introspection-pqsb.pdf`). It defines the construction and proves
+  its bounds.
+- **Specification:** [`spec/`](spec/README.md) says exactly what this package
+  builds. [How we use the paper](spec/01-construction.md) maps each paper
+  section to our choices: same layout and lengths, our key derivation and
+  PRF nonce, the GPU as an untrusted filter.
 
 ## Install
 
@@ -71,7 +82,7 @@ import { Transaction, address, networks } from 'bitcoinjs-lib';
 const network = 'regtest';
 const level = 64; // 64/72 on test networks only; 80 on mainnet
 
-/** The 32-byte vault key at m/9393'/coin'/v' (SPEC.md 3.1). Each pqsb call wipes the copy it gets. */
+/** The 32-byte vault key at m/9393'/coin'/v' (spec/03-keys.md). Each pqsb call wipes the copy it gets. */
 function vaultKey(mnemonic, index) {
   const coin = network === 'mainnet' ? 0 : 1;
   const seed = mnemonicToSeedSync(mnemonic);
@@ -264,7 +275,7 @@ derives the vault key on click: every call wipes the key it gets.
 ## Use
 
 ```js
-// vaultKey: 32 bytes from your wallet (see SPEC.md 3.1). Every call wipes it.
+// vaultKey: 32 bytes from your wallet (spec/03-keys.md). Every call wipes it.
 const vault = await client.createVault({ vaultKey: key(), level: 80, network: 'mainnet' });
 // vault.address: bc1q… (P2WSH), vault.scriptPubKey
 
@@ -314,7 +325,7 @@ Spend size at every level: about 4,889 WU / 1,223 vB with one P2WPKH payment
 ## Benchmarks
 
 Level 80, one P2WPKH payment, regtest vaults; every spend verified with
-`bitcoinjs-lib` (SPEC.md 11). Measured 2026-12-09.
+`bitcoinjs-lib` ([spec/11-measurements.md](spec/11-measurements.md)). Measured 2026-12-09.
 
 | Device | Backend | Search rate | Warm-up | Spend time, level 80 |
 |---|---|---|---|---|

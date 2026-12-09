@@ -52,6 +52,7 @@
     "dist/pqsb.mjs",
     "dist/pqsb.wasm",
     "SPEC.md",
+    "spec/",
     "NOTICE"
   ],
   "engines": {
