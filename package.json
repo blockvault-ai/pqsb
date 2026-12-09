@@ -1,0 +1,76 @@
+{
+  "name": "@blockvault/pqsb",
+  "version": "0.1.0",
+  "description": "Post-quantum Bitcoin vaults (PQSB-segwit with tags): one-time spends that are safe against a quantum attacker, signed on WebGPU or WASM.",
+  "license": "MIT",
+  "author": "BlockVault <dev@blockvault.ai>",
+  "homepage": "https://github.com/blocklack/pqsb#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/blocklack/pqsb.git"
+  },
+  "bugs": "https://github.com/blocklack/pqsb/issues",
+  "keywords": [
+    "bitcoin",
+    "post-quantum",
+    "vault",
+    "segwit",
+    "webgpu",
+    "wasm",
+    "pqsb"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "./lib/worker.js",
+    "./lib/node-worker.js"
+  ],
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./worker": {
+      "types": "./lib/worker.d.ts",
+      "default": "./lib/worker.js"
+    },
+    "./node": {
+      "types": "./lib/node.d.ts",
+      "node": "./lib/node.js"
+    },
+    "./inline": {
+      "types": "./lib/inline.d.ts",
+      "default": "./lib/inline.js"
+    },
+    "./service": {
+      "types": "./lib/service.d.ts",
+      "default": "./lib/service.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/",
+    "dist/pqsb.mjs",
+    "dist/pqsb.wasm",
+    "SPEC.md",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "rm -rf lib && tsc -p ts/tsconfig.build.json",
+    "typecheck": "tsc -p ts/tsconfig.json",
+    "test": "node --experimental-strip-types --no-warnings ts/tests/service.test.ts",
+    "test:wasm": "node tests/wasm_api.test.mjs dist/pqsb.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@webgpu/types": "^0.1.74",
+    "bitcoinjs-lib": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.9.2",
+    "tiny-secp256k1": "^2.2.4",
+    "typescript": "5.9.3"
+  }
+}

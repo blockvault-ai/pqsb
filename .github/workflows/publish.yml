@@ -1,0 +1,53 @@
+name: publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  EMSDK_VERSION: 7.0.3
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment: npm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: npm with trusted publishing
+        run: npm install -g npm@11
+
+      - run: npm ci
+
+      - name: Tag matches package.json
+        run: test "v$(node -p 'require("./package.json").version')" = "${GITHUB_REF_NAME}"
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+
+      - name: Rebuild dist/ and compare with the committed bytes
+        run: |
+          tools/build-wasm.sh
+          git diff --exit-code -- dist/pqsb.mjs dist/pqsb.wasm
+
+      - name: Test
+        run: |
+          npm run test:wasm
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Publish with provenance
+        run: npm publish --provenance --access public

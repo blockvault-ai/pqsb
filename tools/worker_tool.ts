@@ -12,10 +12,11 @@
  * with the `webgpu` package; without it the search runs on the CPU).
  */
 import { createPqsbClient } from '../ts/client.ts';
+import { inlinePort } from '../ts/inline.ts';
 import type { PqsbProgress } from '../ts/messages.ts';
 import { PqsbError } from '../ts/messages.ts';
 import type { ServiceDeps } from '../ts/service.ts';
-import { loadDawn, loopbackPort, moduleLoader } from '../ts/tests/loopback.ts';
+import { loadDawn, moduleLoader } from '../ts/tests/loopback.ts';
 
 const PROGRESS_EVERY_MS = 10000;
 
@@ -38,7 +39,7 @@ async function main(): Promise<void> {
     loadModule: await moduleLoader(modulePath),
     gpu: await loadDawn(process.env.PQSB_WEBGPU_NODE),
   };
-  const client = createPqsbClient(() => loopbackPort(deps), { cpuWorkers: 1 });
+  const client = createPqsbClient(() => inlinePort(deps), { cpuWorkers: 1 });
   const vault = { vaultKey: fromHex(keyHex), level: Number(levelText), network: 'regtest' as const };
 
   if (command === 'lock') {

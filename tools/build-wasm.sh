@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds the WASM core for the app (web and worker only) and copies it to
-# dist/, where ts/worker.ts imports it. dist/ is committed: the app build
-# needs no Emscripten. build/wasm (with node) stays the build the tests use.
-# Prints the SHA-256 of both files so a build can be compared with another.
+# Builds the published WASM core (web and worker loader; Node loads the same
+# binary through ts/node-wasm.ts) and copies it to dist/. dist/ is committed
+# so consumers need no Emscripten; CI rebuilds it and fails on any byte of
+# difference. Prints the SHA-256 of both files.
 #
 # Usage: source ~/emsdk/emsdk_env.sh && tools/build-wasm.sh
 set -euo pipefail

@@ -2,10 +2,13 @@
  * The WASM module through its raw exports, with the resulting spend checked
  * by an independent stack (tests/spend-verifier.mjs).
  *
- * Usage: node tests/wasm_api.test.mjs build/wasm/pqsb.mjs
+ * Usage: node tests/wasm_api.test.mjs build/wasm/pqsb.mjs | dist/pqsb.mjs
+ * The .wasm next to the .mjs is read from disk, so a web-only build works
+ * under node as well.
  */
 import { randomBytes } from 'node:crypto';
-import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { makeFunding, spendProblems, toHex } from './spend-verifier.mjs';
@@ -62,7 +65,12 @@ async function main() {
     process.exit(2);
   }
   const { default: createPqsbModule } = await import(pathToFileURL(resolve(modulePath)).href);
-  const module = await createPqsbModule();
+  const bytes = await readFile(join(dirname(resolve(modulePath)), 'pqsb.wasm'));
+  function instantiateWasm(imports, receive) {
+    WebAssembly.instantiate(bytes, imports).then((result) => receive(result.instance, result.module));
+    return {};
+  }
+  const module = await createPqsbModule({ instantiateWasm });
 
   check(module._pqsb_selftest() === 0, 'selftest');
 

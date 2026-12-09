@@ -1,0 +1,73 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  EMSDK_VERSION: 7.0.3
+  BITCOIN_VERSION: "32.1"
+  BITCOIN_SHA256: 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Native C suites
+        run: |
+          cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/host -j
+          ctest --test-dir build/host --output-on-failure
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+
+      - name: Rebuild dist/ and compare with the committed bytes
+        run: |
+          tools/build-wasm.sh
+          git diff --exit-code -- dist/pqsb.mjs dist/pqsb.wasm
+
+      - name: WASM API
+        run: npm run test:wasm
+
+      - name: Types and package build
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Worker stack (CPU, inline and worker_threads)
+        run: npm test
+
+      - name: Bitcoin Core regtest
+        run: |
+          base="bitcoin-${BITCOIN_VERSION}-x86_64-linux-gnu.tar.gz"
+          curl -fsSLO "https://bitcoincore.org/bin/bitcoin-core-${BITCOIN_VERSION}/${base}"
+          echo "${BITCOIN_SHA256}  ${base}" | sha256sum -c -
+          tar xzf "${base}"
+          export BITCOIN_BIN="$PWD/bitcoin-${BITCOIN_VERSION}/bin"
+          cmake --build build/host --target pqsb_tool -j
+          PQSB_TOOL=build/host/pqsb_tool tools/regtest.sh 64
+          PQSB_WASM=dist/pqsb.mjs \
+            PQSB_TOOL="node --experimental-strip-types --no-warnings tools/worker_tool.ts" \
+            tools/regtest.sh 64
+
+      - name: Packed tarball
+        run: |
+          npm pack
+          sha256sum dist/pqsb.mjs dist/pqsb.wasm

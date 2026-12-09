@@ -1,44 +1,33 @@
 /**
- * Node stand-ins for the browser pieces, shared by the tests and by
- * tools/worker_tool.ts: an in-process "worker" and Dawn's WebGPU.
+ * Node helpers shared by the tests and by tools/worker_tool.ts: a module
+ * factory from any build of pqsb.mjs, and Dawn's WebGPU.
  */
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import type { PqsbPort } from '../client.ts';
 import type { PqsbModule } from '../core.ts';
-import type { ServiceDeps } from '../service.ts';
-import { createService } from '../service.ts';
 
-/** A worker stand-in: its own service and WASM instance, messages cloned as a Worker would. */
-export function loopbackPort(deps: ServiceDeps): PqsbPort {
-  const service = createService(deps);
-  let open = true;
-  const port: PqsbPort = {
-    onmessage: null,
-    postMessage(message) {
-      const received = structuredClone(message);
-      queueMicrotask(() => {
-        void service.handle(received, (response) => {
-          if (open) {
-            port.onmessage?.({ data: structuredClone(response) });
-          }
-        });
-      });
-    },
-    terminate() {
-      open = false;
-      void service.dispose();
-    },
-  };
-  return port;
-}
+type ReceiveInstance = (instance: WebAssembly.Instance, module: WebAssembly.Module) => void;
 
-/** The module factory of a built pqsb.mjs. */
+/**
+ * The module factory of a built pqsb.mjs. The pqsb.wasm next to it is read
+ * from disk, so web-only builds (dist/) load under node too.
+ */
 export async function moduleLoader(modulePath: string): Promise<() => Promise<PqsbModule>> {
-  const imported = await import(pathToFileURL(resolve(modulePath)).href);
-  return imported.default;
+  const path = resolve(modulePath);
+  const imported = await import(pathToFileURL(path).href);
+  const bytes = await readFile(join(dirname(path), 'pqsb.wasm'));
+
+  function instantiateWasm(imports: WebAssembly.Imports, receive: ReceiveInstance): object {
+    void WebAssembly.instantiate(bytes, imports).then((result) => receive(result.instance, result.module));
+    return {};
+  }
+
+  return function load(): Promise<PqsbModule> {
+    return imported.default({ instantiateWasm });
+  };
 }
 
 /**

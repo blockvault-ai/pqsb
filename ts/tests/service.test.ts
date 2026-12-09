@@ -4,7 +4,9 @@
  * by tests/spend-verifier.mjs (bitcoinjs-lib + tiny-secp256k1).
  *
  * Usage:
- *   node --experimental-strip-types ts/tests/service.test.ts build/wasm/pqsb.mjs
+ *   node --experimental-strip-types ts/tests/service.test.ts [build/wasm/pqsb.mjs]
+ * Without a path the inline tests use dist/ as well (the published build);
+ * the worker_threads client always does.
  * Set PQSB_WEBGPU_NODE to a directory whose node_modules has the `webgpu`
  * package (Dawn bindings) to run the GPU tests; they are skipped otherwise.
  */
@@ -23,7 +25,9 @@ import type { PqsbErrorCode, PqsbNetwork, PqsbOutput, PqsbProgress, PqsbResponse
 import { PqsbError } from '../messages.ts';
 import type { ServiceDeps } from '../service.ts';
 import { createService } from '../service.ts';
-import { loadDawn, loopbackPort, moduleLoader } from './loopback.ts';
+import { inlinePort } from '../inline.ts';
+import { createNodeClient, loadPqsbModule } from '../node.ts';
+import { loadDawn, moduleLoader } from './loopback.ts';
 
 type FilterFault = 'bogus-hit-in-selftest' | 'no-hits-in-search' | 'bogus-hit-in-search';
 
@@ -69,7 +73,7 @@ function payment(): PqsbOutput {
 }
 
 function clientFor(deps: ServiceDeps, cpuWorkers = CPU_WORKERS) {
-  return createPqsbClient(() => loopbackPort(deps), { cpuWorkers });
+  return createPqsbClient(() => inlinePort(deps), { cpuWorkers });
 }
 
 /** Wraps the real filter and corrupts its hit lists in one specific way. */
@@ -283,14 +287,27 @@ async function testGpuFault(gpu: GPU, fault: FilterFault): Promise<void> {
   verify(fault, result, vault);
 }
 
+/** The package's Node entry: dist/pqsb.wasm loaded from disk, CPU searches on worker threads. */
+async function testNodeClient(): Promise<void> {
+  const vault = await fundedVault({ loadModule: loadPqsbModule }, 64, 'regtest');
+  const client = createNodeClient({ cpuWorkers: CPU_WORKERS });
+  const selftest = await client.selftest();
+  check(selftest.ok && !selftest.gpu.available, 'node client: selftest without a GPU');
+  const result = await client.spendVault(vault.request);
+  client.dispose();
+  check(result.backend === 'wasm', 'node client: the spend runs on worker threads');
+  verify('node client', result, vault);
+}
+
 async function main(): Promise<void> {
   const modulePath = process.argv[2];
   if (modulePath === undefined) {
-    process.stderr.write('usage: service.test.ts <path to pqsb.mjs>\n');
-    process.exit(2);
+    loadModule = loadPqsbModule;
+  } else {
+    loadModule = await moduleLoader(modulePath);
   }
-  loadModule = await moduleLoader(modulePath);
 
+  await testNodeClient();
   const cpuOnly: ServiceDeps = { loadModule };
   await testBasics(cpuOnly, false);
   await testSpend('cpu fallback, level 64', cpuOnly, 64, 'wasm');
