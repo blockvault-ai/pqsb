@@ -57,10 +57,62 @@ export default { optimizeDeps: { exclude: ['@blockvault-ai/pqsb'] } };
 
 ## Node
 
-```js
-import { createNodeClient } from '@blockvault-ai/pqsb/node';
+```sh
+npm install @blockvault-ai/pqsb @scure/bip32 @scure/bip39 bitcoinjs-lib
+```
 
+```js
+// vault.mjs
+import { HDKey } from '@scure/bip32';
+import { mnemonicToSeedSync } from '@scure/bip39';
+import { createNodeClient } from '@blockvault-ai/pqsb/node';
+import { Transaction, address, networks } from 'bitcoinjs-lib';
+
+const network = 'regtest';
+const level = 64; // 64/72 on test networks only; 80 on mainnet
+
+/** The 32-byte vault key at m/9393'/coin'/v' (SPEC.md 3.1). Each pqsb call wipes the copy it gets. */
+function vaultKey(mnemonic, index) {
+  const coin = network === 'mainnet' ? 0 : 1;
+  const seed = mnemonicToSeedSync(mnemonic);
+  const node = HDKey.fromMasterSeed(seed).derive(`m/9393'/${coin}'/${index}'`);
+  const key = Uint8Array.from(node.privateKey);
+  seed.fill(0);
+  node.wipePrivateData();
+  return key;
+}
+
+const mnemonic = process.env.MNEMONIC;
 const client = createNodeClient({ cpuWorkers: 4 });
+try {
+  // 1. The vault: send coins to vault.address.
+  const vault = await client.createVault({ vaultKey: vaultKey(mnemonic, 0), level, network });
+  console.log('vault', vault.address);
+
+  // 2. Quote: the largest the spend can be.
+  const outputs = [
+    { scriptPubKey: address.toOutputScript(process.env.TO, networks.regtest), value: 98_000n },
+  ];
+  const { vsize } = await client.estimateSpend(level, outputs);
+  const maxFee = BigInt(vsize) * 2n; // sat/vB from your fee source
+
+  // 3. Spend once: fundingTx is the raw transaction that paid the vault.
+  const fundingTx = Buffer.from(process.env.FUNDING_TX_HEX, 'hex');
+  const spent = await client.spendVault(
+    { vaultKey: vaultKey(mnemonic, 0), level, network, fundingTx, vout: 0, outputs, maxFee },
+    (p) => console.log(`${p.tries} tries, ${Math.round(p.ratePerSec)}/s on ${p.backend}`),
+  );
+
+  // 4. Persist spent.tx BEFORE broadcasting, and never sign this vault again.
+  console.log(spent.txid, spent.vsize, 'vB', Transaction.fromBuffer(spent.tx).getId() === spent.txid);
+  console.log(Buffer.from(spent.tx).toString('hex')); // bitcoin-cli sendrawtransaction <hex>
+} finally {
+  client.dispose();
+}
+```
+
+```sh
+MNEMONIC="…" TO=bcrt1q… FUNDING_TX_HEX=0200… node vault.mjs
 ```
 
 Each worker is a `worker_threads` thread on the CPU. For a GPU under Node
@@ -289,21 +341,8 @@ N workers divide the expected time by about N):
   output shape; call `selftest(outputs)` while the user confirms to hide it.
 - Not measured yet: iOS / Safari, low-end and mid-range Android GPUs (Mali,
   older Adreno), Apple Silicon. Results are welcome as issues.
-
-### Run it yourself
-
-[`examples/benchmark`](examples/benchmark) is a Vite page that signs spends
-with the published package and prints rate and times:
-
-```sh
-cd examples/benchmark && npm install && npm run dev
-# http://localhost:5173/?backend=gpu&level=80&spends=5
-# http://localhost:5173/?backend=cpu&level=72&spends=5&workers=8
-```
-
-Phones: WebGPU needs a secure context, so open it as `localhost` through a
-USB/Wi-Fi debugging tunnel (`adb reverse tcp:5173 tcp:5173`) or serve it over
-HTTPS. The report is also left in `window.__pqsbReport`.
+- WebGPU needs a secure context: on a phone, open your page over HTTPS or as
+  `localhost` through `adb reverse`.
 
 ## Build from source
 

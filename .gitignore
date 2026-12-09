@@ -1,6 +1,5 @@
 build/
 lib/
 node_modules/
-examples/*/dist/
 *.tgz
 bench/results.jsonl
