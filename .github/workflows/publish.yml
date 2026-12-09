@@ -49,5 +49,9 @@ jobs:
           npm run build
           npm test
 
+      # Trusted publishing (OIDC) once it is configured on npmjs.com; until
+      # then the NPM_TOKEN secret (first release only, delete it afterwards).
       - name: Publish with provenance
         run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
