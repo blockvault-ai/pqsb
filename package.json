@@ -70,7 +70,7 @@
     "bitcoinjs-lib": "^7.0.0"
   },
   "devDependencies": {
-    "@types/node": "^24.9.2",
+    "@types/node": "^26.6.11",
     "tiny-secp256k1": "^2.2.4",
     "typescript": "5.9.3"
   }
