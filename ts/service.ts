@@ -52,6 +52,18 @@ interface Flight {
   outcome: Promise<SearchOutcome>;
 }
 
+/**
+ * Milliseconds for timing and progress. `performance` is not a global in
+ * every runtime the service runs in (Bare has none), so it falls back to
+ * the wall clock.
+ */
+function nowMs(): number {
+  if (typeof globalThis.performance?.now === 'function') {
+    return globalThis.performance.now();
+  }
+  return Date.now();
+}
+
 const PROBE_BASE = 0x8000000000000000n;
 const SELFTEST_GROUPS = 4;
 const SELFTEST_COUNTERS = SELFTEST_GROUPS * GPU_DISPATCH.countersPerGroup;
@@ -209,7 +221,7 @@ export function createService(deps: ServiceDeps) {
   }
 
   function progress(emit: Emit, id: number, tries: bigint, startedAt: number, backend: PqsbBackend): void {
-    const elapsedMs = performance.now() - startedAt;
+    const elapsedMs = nowMs() - startedAt;
     const event: PqsbProgress = {
       tries,
       ratePerSec: Math.round((Number(tries) * 1000) / Math.max(elapsedMs, 1)),
@@ -237,7 +249,7 @@ export function createService(deps: ServiceDeps) {
     emit: Emit,
     id: number,
   ): Promise<SpendVaultResult> {
-    const startedAt = performance.now();
+    const startedAt = nowMs();
     const hitChance = 2 ** position1Log2(level);
     const inFlight: Flight[] = [];
     /* Dispatches are processed in counter order, so the first accepted spend is the one released. */
@@ -279,7 +291,7 @@ export function createService(deps: ServiceDeps) {
         const flight = inFlight[0];
         const outcome = await flight.outcome;
         inFlight.shift();
-        const now = performance.now();
+        const now = nowMs();
         const size = BigInt(flight.groups) * COUNTERS_PER_GROUP;
 
         /* The hit list overflowed: drop the later flights and redo this range in smaller dispatches. */
@@ -290,7 +302,7 @@ export function createService(deps: ServiceDeps) {
           await settle();
           groupLimit = flight.groups >> 1;
           submitFrom = flight.start;
-          lastCompletion = performance.now();
+          lastCompletion = nowMs();
           continue;
         }
 
@@ -338,15 +350,15 @@ export function createService(deps: ServiceDeps) {
   }
 
   async function searchCpu(active: PqsbCore, emit: Emit, id: number): Promise<SpendVaultResult> {
-    const startedAt = performance.now();
+    const startedAt = nowMs();
     let batch = INITIAL_CPU_BATCH;
     let lastProgress = startedAt;
 
     for (; ;) {
       throwIfCancelled();
-      const batchAt = performance.now();
+      const batchAt = nowMs();
       const found = active.spendSearch(batch);
-      const now = performance.now();
+      const now = nowMs();
       if (found) {
         const tries = active.spendTries();
         progress(emit, id, tries, startedAt, 'wasm');

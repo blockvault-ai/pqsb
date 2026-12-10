@@ -1,6 +1,6 @@
 {
   "name": "@blockvault-ai/pqsb",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Post-quantum Bitcoin vaults (PQSB-segwit with tags): one-time spends that are safe against a quantum attacker, signed on WebGPU or WASM.",
   "license": "MIT",
   "author": "BlockVault <dev@blockvault.ai>",
