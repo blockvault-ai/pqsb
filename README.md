@@ -14,8 +14,9 @@ quantum attacker who sees it in the mempool, up to the vault's level.
 - One signed transaction leaves the module per call. Secrets stay inside the
   worker and are wiped.
 
-> Experimental, not audited. Read [safety](spec/09-safety.md) and
-> [open items](spec/12-open-items.md) before holding real funds.
+> **In production:** [BlockVault](https://blockvault.ai) runs pqsb for its
+> Quantum Vaults on Bitcoin mainnet. Integrators follow the
+> [operating rules](spec/09-operations.md): one deposit and one signature per vault.
 
 ## Paper and specification
 

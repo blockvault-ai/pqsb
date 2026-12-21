@@ -1,7 +1,8 @@
 # pqsb specification
 
 PQSB-segwit with tags over groups, as built by this repository.
-Status: **draft v0.2 (2026-12-09)**. Experimental, not audited.
+Status: **v1.0 (2026-12-21)**. In production at [BlockVault](https://blockvault.ai)
+(Quantum Vaults, Bitcoin mainnet).
 
 ## Sources
 
@@ -28,10 +29,10 @@ choices. [01-construction.md](01-construction.md) maps one to the other.
 | 6 | [06-signing.md](06-signing.md) | Search, acceptance, arrangements, witness, release checks |
 | 7 | [07-gpu.md](07-gpu.md) | GPU filter: job buffer, kernel shape, self-test |
 | 8 | [08-fees.md](08-fees.md) | Weights and fees |
-| 9 | [09-safety.md](09-safety.md) | One spend per vault, restore, limits |
+| 9 | [09-operations.md](09-operations.md) | One spend per vault, restore, limits |
 | 10 | [10-vectors.md](10-vectors.md) | Test vectors and Bitcoin Core checks |
 | 11 | [11-measurements.md](11-measurements.md) | Device measurements |
-| 12 | [12-open-items.md](12-open-items.md) | Open items before real value |
+| 12 | [12-roadmap.md](12-roadmap.md) | Roadmap and assumptions inherited from the paper |
 
 Section numbers are stable: code comments cite them as `SPEC.md 3.1`, which
 is §3.1 in `03-keys.md`.

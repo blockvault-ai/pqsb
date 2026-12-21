@@ -1,4 +1,4 @@
-# 9. Operational safety
+# 9. Operating rules
 
 > **Paper:** the bound holds for one released signature; at rest ≈ 150 bits,
 > and the lock holds if either the hash construction or ECDSA does (§8.3).

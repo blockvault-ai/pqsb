@@ -4,7 +4,7 @@
  * Independent implementation of the PQSB-segwit lock with tags over groups
  * of "Practical Quantum Safe Bitcoin" (Espresso Systems, 2026). The script
  * layout and the pool rules follow Espresso Systems' PQSB (MIT, see NOTICE).
- * See SPEC.md. Experimental and unaudited.
+ * See SPEC.md.
  *
  * This header is the whole surface the worker uses (SPEC.md 0.2). The
  * module holds one spend session at a time and is not thread-safe: one

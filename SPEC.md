@@ -15,7 +15,7 @@ Code comments cite sections as `SPEC.md <n>`; section `n` is in
 | 6 | [Signing](spec/06-signing.md) |
 | 7 | [GPU filter](spec/07-gpu.md) |
 | 8 | [Fees](spec/08-fees.md) |
-| 9 | [Safety](spec/09-safety.md) |
+| 9 | [Operating rules](spec/09-operations.md) |
 | 10 | [Test vectors](spec/10-vectors.md) |
 | 11 | [Measurements](spec/11-measurements.md) |
-| 12 | [Open items](spec/12-open-items.md) |
+| 12 | [Roadmap](spec/12-roadmap.md) |
